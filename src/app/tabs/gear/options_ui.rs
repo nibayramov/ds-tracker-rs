@@ -216,7 +216,10 @@ pub(super) fn render_options_drawer(
             label_nowrap(
                 ui,
                 small(
-                    "Click stat to toggle On/Off  •  Click ★ to Boost 2×",
+                    format!(
+                        "Click stat to toggle On/Off  •  Click {} to Boost 2×",
+                        crate::ui::icons::STAR
+                    ),
                     TEXT_FAINT,
                 ),
             );
@@ -345,7 +348,7 @@ fn stat_priority_pill(
     let state_lbl = match prio {
         StatPriority::Off => "Off (0×)",
         StatPriority::Normal => "Normal (1×)",
-        StatPriority::Boost => "★ Priority Boost (2×)",
+        StatPriority::Boost => "Priority Boost (2×)",
     };
     resp.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(format!(

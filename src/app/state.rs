@@ -39,7 +39,7 @@ impl ActiveTab {
             ActiveTab::Overview => "Overview",
             ActiveTab::Gear => "Inventory",
             ActiveTab::Skills => "Skills",
-            ActiveTab::Prices => "Prices",
+            ActiveTab::Prices => "Market",
             ActiveTab::World => "World",
         }
     }

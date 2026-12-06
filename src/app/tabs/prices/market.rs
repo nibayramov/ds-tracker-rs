@@ -349,6 +349,7 @@ impl TrackerApp {
                 .striped(true)
                 .resizable(true)
                 .vscroll(true)
+                .sense(egui::Sense::click())
                 .max_scroll_height(avail_h)
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .column(Column::remainder().at_least(130.0).clip(true)) // Item
@@ -508,6 +509,9 @@ impl TrackerApp {
                                 dash(ui);
                             }
                         });
+                        if row.response().clicked() {
+                            clicked_item = Some(r.item_name.clone());
+                        }
                     });
                 });
 

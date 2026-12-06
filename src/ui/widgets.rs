@@ -385,7 +385,14 @@ pub fn sort_header<T: Copy + PartialEq>(
 ) {
     let active = *current == col;
     let text = if active {
-        format!("{label} {}", if *asc { "▲" } else { "▼" })
+        format!(
+            "{label} {}",
+            if *asc {
+                crate::ui::icons::CARET_UP
+            } else {
+                crate::ui::icons::CARET_DOWN
+            }
+        )
     } else {
         label.to_string()
     };

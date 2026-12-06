@@ -106,7 +106,9 @@ pub fn price_filter_chip(ui: &mut Ui, label: &str, active: bool, accent: Color32
 pub fn compact_back_bar(ui: &mut Ui, title: &str) -> bool {
     let mut back = false;
     ui.horizontal(|ui| {
-        if ghost_button(ui, "← Back to list", TEXT).clicked() {
+        if ghost_button(ui, format!("{} Back to list", crate::ui::icons::ARROW_LEFT), TEXT)
+            .clicked()
+        {
             back = true;
         }
         ui.add_space(6.0);

@@ -435,9 +435,9 @@ fn render_stats_card(ui: &mut Ui, snap: &GameSnapshot) {
                             TEXT
                         };
                         let total_txt = if boosted {
-                            format!("{total} ▲")
+                            format!("{total} {}", icons::CARET_UP)
                         } else if debuffed {
-                            format!("{total} ▼")
+                            format!("{total} {}", icons::CARET_DOWN)
                         } else {
                             total.to_string()
                         };
