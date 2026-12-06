@@ -391,6 +391,10 @@ pub fn install(app: &mut TrackerApp) {
         },
     ]);
 
+    if let Some(ref s) = app.snapshot {
+        app.session.seed_demo(s);
+    }
+
     if let Ok(v) = std::env::var("DS_TRACKER_DEMO") {
         app.active_tab = match v.to_lowercase().as_str() {
             "gear" => super::state::ActiveTab::Gear,

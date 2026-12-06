@@ -4,6 +4,7 @@ mod demo;
 mod item_icons;
 mod mob_avatars;
 mod poll;
+pub mod session;
 mod shell;
 pub mod state;
 mod tabs;
@@ -123,6 +124,8 @@ pub struct TrackerApp {
     skill_selected: Option<String>,
     skill_group_by_category: bool,
     stats_ui: tabs::stats::StatsUiState,
+    overview_ui: tabs::overview::OverviewUiState,
+    session: session::SessionTracker,
 
     // ── Redesign UI state ──
     /// Latest event, shown in the status bar.
@@ -248,6 +251,8 @@ impl TrackerApp {
             skill_selected: None,
             skill_group_by_category: false,
             stats_ui: tabs::stats::StatsUiState::default(),
+            overview_ui: tabs::overview::OverviewUiState::default(),
+            session: session::SessionTracker::new(),
             event: None,
             show_automation: false,
             confirm_clear_db: false,
@@ -326,7 +331,8 @@ impl eframe::App for TrackerApp {
         self.item_icons.poll(ctx);
         self.mob_avatars.poll(ctx);
         self.register_live_mob_portraits(ctx);
-        ctx.request_repaint_after(Duration::from_millis(self.poll_ms));
+        let repaint_ms = if self.demo { 1000 } else { self.poll_ms };
+        ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 
         self.handle_shortcuts(ctx);
 

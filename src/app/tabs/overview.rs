@@ -1,61 +1,304 @@
-//! Overview tab: character hero, location, room targets, full stat breakdown, and guilds.
+//! Overview tab: Live Session Command Center & Telemetry Dashboard.
+//! Shows general character status, XP progress/ETA, readiness alerts, session KPIs,
+//! interactive performance & combat vitals graphs, zone/wealth breakdowns,
+//! live room targets, and session loot feed.
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Layout, Margin, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
 
-use crate::reader::{FullStatEntry, GameSnapshot};
+use crate::app::session::{format_compact, format_duration, SessionTracker};
+use crate::app::state::{ActiveTab, UiAction};
+use crate::app::tabs::gear::detect_build;
+use crate::app::TrackerApp;
+use crate::prices::PriceDb;
+use crate::reader::{BagItem, GameSnapshot, InventoryItem};
+use crate::ui::charts::{self, ChartOptions, ChartSeries};
 use crate::ui::icons;
-use crate::ui::theme::{self, *};
+use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use crate::app::state::{ActiveTab, UiAction};
-use crate::app::TrackerApp;
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum PerfMetric {
+    #[default]
+    XpPerHour,
+    GoldPerHour,
+    TotalXp,
+    TotalGold,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeWindow {
+    Min5,
+    Min15,
+    #[default]
+    Session,
+}
+
+impl TimeWindow {
+    fn secs(self) -> Option<f32> {
+        match self {
+            TimeWindow::Min5 => Some(5.0 * 60.0),
+            TimeWindow::Min15 => Some(15.0 * 60.0),
+            TimeWindow::Session => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum BreakdownMode {
+    #[default]
+    Zones,
+    Wealth,
+}
+
+#[derive(Default)]
+pub struct OverviewUiState {
+    pub perf_metric: PerfMetric,
+    pub time_window: TimeWindow,
+    pub breakdown_mode: BreakdownMode,
+
+    // Generation-keyed caches to avoid per-frame allocations & scans
+    cached_bag_key: (u64, u64),
+    cached_bag_value: u64,
+
+    cached_spark_gen: u64,
+    cached_xp_spark: Vec<f64>,
+    cached_gold_spark: Vec<f64>,
+
+    cached_perf_key: (u64, PerfMetric, TimeWindow),
+    cached_perf_pts: Vec<(f32, f64)>,
+    cached_perf_peak: f64,
+    cached_perf_current: f64,
+
+    cached_vitals_gen: u64,
+    cached_hp_pts: Vec<(f32, f64)>,
+    cached_mp_pts: Vec<(f32, f64)>,
+}
+
+impl OverviewUiState {
+    fn refresh_caches(
+        &mut self,
+        session: &SessionTracker,
+        bag_items: &[BagItem],
+        price_db: &PriceDb,
+        inventory_gen: u64,
+    ) {
+        let bag_key = (inventory_gen, price_db.revision());
+        if self.cached_bag_key != bag_key {
+            self.cached_bag_key = bag_key;
+            self.cached_bag_value = estimate_bag_value(bag_items, price_db);
+        }
+
+        if self.cached_spark_gen != session.perf_gen {
+            self.cached_spark_gen = session.perf_gen;
+            self.cached_xp_spark.clear();
+            self.cached_gold_spark.clear();
+            let start = session.perf_samples.len().saturating_sub(24);
+            for s in session.perf_samples.iter().skip(start) {
+                self.cached_xp_spark.push(s.xp_per_hr);
+                self.cached_gold_spark.push(s.gold_per_hr);
+            }
+        }
+
+        let perf_key = (session.perf_gen, self.perf_metric, self.time_window);
+        if self.cached_perf_key != perf_key {
+            self.cached_perf_key = perf_key;
+            self.cached_perf_pts.clear();
+            let now_secs = session.elapsed_secs();
+            let cutoff = self
+                .time_window
+                .secs()
+                .map(|w| (now_secs - w).max(0.0))
+                .unwrap_or(0.0);
+            let mut peak = f64::NEG_INFINITY;
+            for s in session.perf_samples.iter().filter(|s| s.elapsed_secs >= cutoff) {
+                let v = match self.perf_metric {
+                    PerfMetric::XpPerHour => s.xp_per_hr,
+                    PerfMetric::GoldPerHour => s.gold_per_hr,
+                    PerfMetric::TotalXp => s.total_xp as f64,
+                    PerfMetric::TotalGold => s.net_gold as f64,
+                };
+                if v > peak {
+                    peak = v;
+                }
+                self.cached_perf_pts.push((s.elapsed_secs, v));
+            }
+            self.cached_perf_peak = peak;
+            self.cached_perf_current = self.cached_perf_pts.last().map(|(_, v)| *v).unwrap_or(0.0);
+        }
+
+        if self.cached_vitals_gen != session.vitals_gen {
+            self.cached_vitals_gen = session.vitals_gen;
+            self.cached_hp_pts.clear();
+            self.cached_mp_pts.clear();
+            for v in &session.vitals_samples {
+                self.cached_hp_pts.push((v.elapsed_secs, v.hp_pct as f64));
+                self.cached_mp_pts.push((v.elapsed_secs, v.mp_pct as f64));
+            }
+        }
+    }
+}
 
 impl TrackerApp {
     pub(crate) fn render_overview_tab(&mut self, ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
+        self.overview_ui.refresh_caches(
+            &self.session,
+            &self.bag_items,
+            &self.price_db,
+            self.inventory_gen,
+        );
+        let bag_value = self.overview_ui.cached_bag_value;
+        let build_label = detect_build(snap).archetype.label();
+        let mut reset_session = false;
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
 
-                // Character Hero Card (always full width at top)
-                render_hero_card(ui, snap, wide);
+                // 1. Character Hero + XP Progress / ETA + Readiness Strip
+                render_hero_card(
+                    ui,
+                    snap,
+                    build_label,
+                    bag_value,
+                    &self.inventory_items,
+                    &self.session,
+                    self.auto_collect || self.auto_num0,
+                    wide,
+                    &mut self.pending,
+                );
 
+                // 2. Session KPI Strip (4 tiles + mini sparklines + Reset)
+                render_session_kpi_strip(
+                    ui,
+                    &self.session,
+                    &self.overview_ui.cached_xp_spark,
+                    &self.overview_ui.cached_gold_spark,
+                    &mut reset_session,
+                );
+
+                // 3. Main 2-column dashboard: Left (Graphs & Breakdowns), Right (Location, Targets, Drops)
                 let avail = ui.available_width();
-                if wide && avail >= 660.0 {
-                    // 2-column dashboard: Left (Location + Targets + Guilds), Right (Stats)
-                    ui.columns(2, |cols| {
-                        cols[0].spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                        cols[1].spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                if wide && avail >= 680.0 {
+                    let gap = 12.0;
+                    let left_w = ((avail - gap) * 0.58).floor();
+                    let right_w = (avail - gap - left_w).max(240.0);
 
-                        render_location_card(&mut cols[0], snap, &mut self.pending);
-                        render_targets_card(
-                            &mut cols[0],
-                            snap,
-                            self.selected_target,
-                            &mut self.pending,
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                render_performance_graph_card(
+                                    ui,
+                                    &self.session,
+                                    &mut self.overview_ui,
+                                );
+                                render_vitals_timeline_card(
+                        ui,
+                        snap,
+                        &self.session,
+                        &self.overview_ui.cached_hp_pts,
+                        &self.overview_ui.cached_mp_pts,
+                    );
+                                render_breakdown_card(
+                                    ui,
+                                    snap,
+                                    bag_value,
+                                    &self.session,
+                                    &mut self.overview_ui.breakdown_mode,
+                                );
+                            },
                         );
-                        if !snap.guilds.is_empty() {
-                            render_guilds_card(&mut cols[0], snap);
-                        }
 
-                        render_stats_card(&mut cols[1], snap, &mut self.pending);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                render_location_card(ui, snap, &mut self.pending);
+                                render_targets_card(
+                                    ui,
+                                    snap,
+                                    self.selected_target,
+                                    &mut self.pending,
+                                );
+                                render_session_drops_card(
+                                    ui,
+                                    &self.session,
+                                    &mut self.pending,
+                                );
+                            },
+                        );
                     });
                 } else {
                     render_location_card(ui, snap, &mut self.pending);
                     render_targets_card(ui, snap, self.selected_target, &mut self.pending);
-                    render_stats_card(ui, snap, &mut self.pending);
-                    if !snap.guilds.is_empty() {
-                        render_guilds_card(ui, snap);
-                    }
+                    render_performance_graph_card(ui, &self.session, &mut self.overview_ui);
+                    render_vitals_timeline_card(
+                        ui,
+                        snap,
+                        &self.session,
+                        &self.overview_ui.cached_hp_pts,
+                        &self.overview_ui.cached_mp_pts,
+                    );
+                    render_breakdown_card(
+                        ui,
+                        snap,
+                        bag_value,
+                        &self.session,
+                        &mut self.overview_ui.breakdown_mode,
+                    );
+                    render_session_drops_card(ui, &self.session, &mut self.pending);
                 }
             });
+
+        if reset_session {
+            self.session.reset(Some(snap));
+            self.notify(crate::app::state::EventKind::Info, "Session metrics reset");
+        }
     }
 }
 
-fn render_hero_card(ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
+fn estimate_bag_value(bag_items: &[BagItem], price_db: &PriceDb) -> u64 {
+    bag_items
+        .iter()
+        .map(|b| {
+            let unit = price_db
+                .buy_summary_for_item(b.item_id)
+                .map(|s| s.max_price)
+                .or_else(|| {
+                    price_db.market_info_for_item(b.item_id).and_then(|m| {
+                        m.best_buy
+                            .as_ref()
+                            .map(|q| q.price)
+                            .or_else(|| m.lowest_sell.as_ref().map(|q| q.price))
+                    })
+                })
+                .unwrap_or(0);
+            unit.saturating_mul(b.count as u64)
+        })
+        .sum()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_hero_card(
+    ui: &mut Ui,
+    snap: &GameSnapshot,
+    build_label: &str,
+    bag_value: u64,
+    inventory_items: &[InventoryItem],
+    session: &SessionTracker,
+    automation_on: bool,
+    wide: bool,
+    actions: &mut Vec<UiAction>,
+) {
     card(ui, |ui| {
         if wide && ui.available_width() >= 580.0 {
             ui.horizontal(|ui| {
@@ -70,18 +313,18 @@ fn render_hero_card(ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
                                 .color(TEXT),
                         );
                         pill(ui, format!("Lv. {}", snap.level), GOLD);
+                        pill(ui, build_label, TEAL);
                     });
-                    label_nowrap(
-                        ui,
-                        mono(
-                            format!("XP {}", format_num(snap.experience.max(0) as u64)),
-                            TEXT_DIM,
-                        ),
-                    );
+                    render_xp_progress_line(ui, snap, session, 320.0);
                 });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    if bag_value > 0 {
+                        stat_tile(ui, "Bag Est.", gold(bag_value), GREEN);
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 32.0), Sense::hover());
+                        ui.painter().rect_filled(r, 0, BORDER);
+                    }
                     stat_tile(ui, "Bank", gold(snap.bank_gold), TEXT_DIM);
                     let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 32.0), Sense::hover());
                     ui.painter().rect_filled(r, 0, BORDER);
@@ -89,38 +332,519 @@ fn render_hero_card(ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
                 });
             });
         } else {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 label_trunc(
                     ui,
                     RichText::new(&snap.name).size(19.0).strong().color(TEXT),
                 );
                 pill(ui, format!("Lv. {}", snap.level), GOLD);
+                pill(ui, build_label, TEAL);
             });
-            label_nowrap(
-                ui,
-                mono(
-                    format!("XP {}", format_num(snap.experience.max(0) as u64)),
-                    TEXT_DIM,
-                ),
-            );
+            ui.add_space(4.0);
+            render_xp_progress_line(ui, snap, session, ui.available_width().min(320.0));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.spacing_mut().item_spacing.x = 16.0;
                 stat_tile(ui, "Gold", gold(snap.gold), GOLD);
                 stat_tile(ui, "Bank", gold(snap.bank_gold), TEXT_DIM);
-            });
-        }
-
-        if !snap.currencies.is_empty() {
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                for (cname, val) in &snap.currencies {
-                    pill(ui, format!("{cname}: {}", format_num(*val)), TEAL);
+                if bag_value > 0 {
+                    stat_tile(ui, "Bag Est.", gold(bag_value), GREEN);
                 }
             });
         }
+
+        // Actionable Readiness Strip + Currencies
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+
+            // 1. Bag carry weight chip
+            let bag_w: i32 = inventory_items
+                .iter()
+                .map(|i| i.weight.max(0).saturating_mul(i.qty.max(1) as i32))
+                .sum();
+            let max_w = 100 + (snap.stats.str_stat.base + snap.stats.str_stat.guild).max(0) * 10;
+            let w_pct = ((bag_w as f32 / max_w.max(1) as f32) * 100.0).round() as i32;
+            let w_col = if w_pct >= 90 {
+                RED
+            } else if w_pct >= 75 {
+                AMBER
+            } else {
+                TEXT_DIM
+            };
+            if readiness_chip(
+                ui,
+                &format!("{} Bag {}%", icons::BACKPACK, w_pct),
+                w_col,
+                "Open Inventory tab",
+            ) {
+                actions.push(UiAction::OpenTab(ActiveTab::Gear));
+            }
+
+            // 2. Lowest gear durability chip
+            let lowest_dur = snap
+                .gear
+                .iter()
+                .filter(|g| g.max_durability > 0)
+                .map(|g| {
+                    let pct = (g.durability as f32 / g.max_durability as f32 * 100.0).clamp(0.0, 100.0);
+                    (pct, g.slot.as_str())
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((min_pct, slot_name)) = lowest_dur {
+                let d_col = durability_color(min_pct);
+                let label = if min_pct < 50.0 {
+                    format!("{} {} {:.0}%", icons::WARNING, slot_name, min_pct)
+                } else {
+                    format!("{} Gear {:.0}%", icons::SHIELD, min_pct)
+                };
+                if readiness_chip(ui, &label, d_col, "Lowest equipped gear durability — click to inspect") {
+                    actions.push(UiAction::OpenTab(ActiveTab::Gear));
+                }
+            }
+
+            // 3. Timed buffs summary chip
+            let timed_buffs: Vec<_> = snap
+                .affects
+                .iter()
+                .filter(|a| a.remaining_secs > 0)
+                .collect();
+            if !timed_buffs.is_empty() {
+                let soonest = timed_buffs
+                    .iter()
+                    .min_by_key(|a| a.remaining_secs)
+                    .copied();
+                let (b_label, b_col) = if let Some(s) = soonest {
+                    let col = if s.remaining_secs < 120 { AMBER } else { VIOLET };
+                    (
+                        format!(
+                            "{} {} buffs • {} {}",
+                            icons::SPARKLE,
+                            timed_buffs.len(),
+                            s.name,
+                            format_duration(s.remaining_secs as u64)
+                        ),
+                        col,
+                    )
+                } else {
+                    (format!("{} {} buffs", icons::SPARKLE, timed_buffs.len()), VIOLET)
+                };
+                if readiness_chip(ui, &b_label, b_col, "Open Stats & Buffs tab") {
+                    actions.push(UiAction::OpenTab(ActiveTab::Stats));
+                }
+            }
+
+            // 4. Automation indicator
+            if automation_on {
+                pill(ui, format!("{} Auto Active", icons::LIGHTNING), GREEN);
+            }
+
+            // 5. Special currencies
+            for (cname, val) in &snap.currencies {
+                pill(ui, format!("{cname}: {}", format_num(*val)), TEAL);
+            }
+        });
     });
+}
+
+fn readiness_chip(ui: &mut Ui, text: &str, color: Color32, tooltip: &str) -> bool {
+    let btn = egui::Button::new(RichText::new(text).size(11.0).color(color))
+        .fill(tint(color, 0.14))
+        .stroke(Stroke::new(1.0_f32, tint(color, 0.30)))
+        .corner_radius(CornerRadius::same(9))
+        .min_size(Vec2::new(0.0, 20.0));
+    ui.add(btn)
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
+fn render_xp_progress_line(ui: &mut Ui, snap: &GameSnapshot, session: &SessionTracker, bar_w: f32) {
+    if snap.vitals.exp_max > 0 {
+        let cur = snap.vitals.exp_cur;
+        let max = snap.vitals.exp_max;
+        let ratio = (cur as f32 / max as f32).clamp(0.0, 1.0);
+        let pct = ratio * 100.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            progress(ui, ratio, GOLD, bar_w.min(180.0), 7.0);
+            label_nowrap(
+                ui,
+                mono(
+                    format!("{} / {} ({pct:.1}%)", format_num(cur), format_num(max)),
+                    TEXT_DIM,
+                )
+                .size(11.5),
+            );
+            if let Some(eta) = session.eta_to_level_secs(snap) {
+                pill(ui, format!("ETA {}", format_duration(eta)), GREEN);
+            }
+        });
+    } else {
+        label_nowrap(
+            ui,
+            mono(
+                format!("XP {}", format_num(snap.experience.max(0) as u64)),
+                TEXT_DIM,
+            ),
+        );
+    }
+}
+
+fn render_session_kpi_strip(
+    ui: &mut Ui,
+    session: &SessionTracker,
+    xp_spark: &[f64],
+    gold_spark: &[f64],
+    reset_clicked: &mut bool,
+) {
+    let elapsed = session.elapsed_secs().max(0.0) as u64;
+    let xp_hr = session.xp_per_hr();
+    let gold_hr = session.gold_per_hr();
+
+    card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(16.0, 8.0);
+
+            // Tile 1: Session Time
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                label_nowrap(ui, small("SESSION", TEXT_FAINT));
+                label_nowrap(
+                    ui,
+                    RichText::new(format_duration(elapsed))
+                        .size(17.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                label_nowrap(
+                    ui,
+                    small(format!("{} rooms • ~{} kills", session.rooms_visited, session.est_kills), TEXT_DIM),
+                );
+            });
+
+            kpi_divider(ui);
+
+            // Tile 2: XP / hr + Sparkline
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    label_nowrap(ui, small("XP / HOUR", TEXT_FAINT));
+                    label_nowrap(
+                        ui,
+                        RichText::new(format!("{} / hr", format_compact(xp_hr)))
+                            .size(17.0)
+                            .strong()
+                            .color(GREEN),
+                    );
+                    label_nowrap(
+                        ui,
+                        small(format!("+{} XP", format_num(session.total_xp_gained)), TEXT_DIM),
+                    );
+                });
+                charts::mini_sparkline(ui, xp_spark, GREEN, Vec2::new(64.0, 26.0));
+            });
+
+            kpi_divider(ui);
+
+            // Tile 3: Gold / hr + Sparkline
+            let g_col = if session.net_gold_delta < 0 { RED } else { GOLD };
+            let net_sign = if session.net_gold_delta >= 0 { "+" } else { "" };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    label_nowrap(ui, small("GOLD / HOUR", TEXT_FAINT));
+                    label_nowrap(
+                        ui,
+                        RichText::new(format!("{} / hr", format_compact(gold_hr)))
+                            .size(17.0)
+                            .strong()
+                            .color(g_col),
+                    );
+                    label_nowrap(
+                        ui,
+                        small(
+                            format!("{net_sign}{} g", format_compact(session.net_gold_delta as f64)),
+                            TEXT_DIM,
+                        ),
+                    );
+                });
+                charts::mini_sparkline(ui, gold_spark, g_col, Vec2::new(64.0, 26.0));
+            });
+
+            kpi_divider(ui);
+
+            // Tile 4: Session Drops
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                label_nowrap(ui, small("SESSION LOOT", TEXT_FAINT));
+                label_nowrap(
+                    ui,
+                    RichText::new(format!("{} drops", session.total_drop_count))
+                        .size(17.0)
+                        .strong()
+                        .color(AMBER),
+                );
+                let val_txt = if session.total_drop_value > 0 {
+                    format!("~{} g est.", format_compact(session.total_drop_value as f64))
+                } else {
+                    "No priced drops yet".into()
+                };
+                label_nowrap(ui, small(val_txt, TEXT_DIM));
+            });
+
+            // Right-aligned Reset button
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ghost_button(
+                    ui,
+                    format!("{} Reset", icons::ARROW_COUNTER_CLOCKWISE),
+                    TEXT_DIM,
+                )
+                .on_hover_text("Reset session timer, graphs, and loot counters")
+                .clicked()
+                {
+                    *reset_clicked = true;
+                }
+            });
+        });
+    });
+}
+
+fn kpi_divider(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 38.0), Sense::hover());
+    ui.painter().rect_filled(r, 0, BORDER);
+}
+
+fn render_performance_graph_card(
+    ui: &mut Ui,
+    session: &SessionTracker,
+    state: &mut OverviewUiState,
+) {
+    let now_secs = session.elapsed_secs();
+    let (label, color, unit_suffix): (&str, Color32, &str) = match state.perf_metric {
+        PerfMetric::XpPerHour => ("XP/hr", GREEN, " /hr"),
+        PerfMetric::GoldPerHour => ("Gold/hr", GOLD, " g/hr"),
+        PerfMetric::TotalXp => ("Total XP", TEAL, " XP"),
+        PerfMetric::TotalGold => ("Net Gold", AMBER, " g"),
+    };
+
+    let has_points = state.cached_perf_pts.len() >= 2;
+    let peak = state.cached_perf_peak;
+    let current = state.cached_perf_current;
+
+    card_titled(
+        ui,
+        "Session Performance",
+        |ui| {
+            if has_points {
+                pill(ui, format!("Peak {}", format_compact(peak)), TEXT_DIM);
+                pill(ui, format!("Now {}", format_compact(current)), color);
+            }
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                segmented(
+                    ui,
+                    &mut state.perf_metric,
+                    &[
+                        (PerfMetric::XpPerHour, "XP/hr".into()),
+                        (PerfMetric::GoldPerHour, "Gold/hr".into()),
+                        (PerfMetric::TotalXp, "Total XP".into()),
+                        (PerfMetric::TotalGold, "Net Gold".into()),
+                    ],
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    segmented(
+                        ui,
+                        &mut state.time_window,
+                        &[
+                            (TimeWindow::Min5, "5m".into()),
+                            (TimeWindow::Min15, "15m".into()),
+                            (TimeWindow::Session, "All".into()),
+                        ],
+                    );
+                });
+            });
+            ui.add_space(6.0);
+
+            let series = [ChartSeries {
+                label,
+                color,
+                points: &state.cached_perf_pts,
+                unit_suffix,
+            }];
+            charts::area_chart(
+                ui,
+                "overview_perf_chart",
+                &series,
+                ChartOptions {
+                    height: 162.0,
+                    fixed_y: None,
+                    y_suffix: "",
+                    show_area_fill: true,
+                    now_secs,
+                },
+            );
+        },
+    );
+}
+
+fn render_vitals_timeline_card(
+    ui: &mut Ui,
+    snap: &GameSnapshot,
+    session: &SessionTracker,
+    hp_pts: &[(f32, f64)],
+    mp_pts: &[(f32, f64)],
+) {
+    let max_hp = snap.vitals.max_hp.max(snap.stats.hp_total).max(1);
+    let cur_hp = if snap.vitals.max_hp > 0 {
+        snap.vitals.cur_hp
+    } else {
+        max_hp
+    };
+    let max_mp = snap.vitals.max_mp.max(snap.stats.mp_total).max(1);
+    let cur_mp = if snap.vitals.max_mp > 0 {
+        snap.vitals.cur_mp
+    } else {
+        max_mp
+    };
+
+    card_titled(
+        ui,
+        "Combat Vitals Timeline (2m)",
+        |ui| {
+            pill(ui, format!("MP {cur_mp}/{max_mp}"), BLUE);
+            pill(ui, format!("HP {cur_hp}/{max_hp}"), RED);
+        },
+        |ui| {
+            let series = [
+                ChartSeries {
+                    label: "HP",
+                    color: RED,
+                    points: hp_pts,
+                    unit_suffix: "%",
+                },
+                ChartSeries {
+                    label: "MP",
+                    color: BLUE,
+                    points: mp_pts,
+                    unit_suffix: "%",
+                },
+            ];
+            charts::area_chart(
+                ui,
+                "overview_vitals_chart",
+                &series,
+                ChartOptions {
+                    height: 126.0,
+                    fixed_y: Some((0.0, 100.0)),
+                    y_suffix: "%",
+                    show_area_fill: true,
+                    now_secs: session.elapsed_secs(),
+                },
+            );
+        },
+    );
+}
+
+fn render_breakdown_card(
+    ui: &mut Ui,
+    snap: &GameSnapshot,
+    bag_value: u64,
+    session: &SessionTracker,
+    mode: &mut BreakdownMode,
+) {
+    let active_mode = *mode;
+    card_titled(
+        ui,
+        "Session Breakdown",
+        |ui| {
+            segmented(
+                ui,
+                mode,
+                &[
+                    (BreakdownMode::Zones, "Zones".into()),
+                    (BreakdownMode::Wealth, "Wealth".into()),
+                ],
+            );
+        },
+        |ui| match active_mode {
+            BreakdownMode::Zones => {
+                let zones = session.top_zones();
+                if zones.is_empty() {
+                    empty_state(
+                        ui,
+                        icons::MAP_TRIFOLD,
+                        "No zone telemetry yet",
+                        "Explore and fight mobs to compare XP/hr across hunting grounds.",
+                    );
+                    return;
+                }
+                let max_xp = zones.iter().map(|z| z.xp_gained).max().unwrap_or(1).max(1) as f32;
+                let max_t = zones
+                    .iter()
+                    .map(|z| z.secs_spent)
+                    .fold(1.0_f32, f32::max)
+                    .max(1.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for z in zones.into_iter().take(5) {
+                    let ratio = if z.xp_gained > 0 {
+                        z.xp_gained as f32 / max_xp
+                    } else {
+                        z.secs_spent / max_t
+                    };
+                    let val_txt = if z.xp_gained > 0 {
+                        format!("+{} XP", format_compact(z.xp_gained as f64))
+                    } else {
+                        format_duration(z.secs_spent as u64)
+                    };
+                    let sub_txt = format!(
+                        "{} • {}/hr • {} drops",
+                        format_duration(z.secs_spent as u64),
+                        format_compact(z.xp_per_hr()),
+                        z.drops
+                    );
+                    charts::horizontal_bar_row(ui, &z.region, &val_txt, &sub_txt, ratio, TEAL);
+                }
+            }
+            BreakdownMode::Wealth => {
+                let total = snap
+                    .gold
+                    .saturating_add(snap.bank_gold)
+                    .saturating_add(bag_value);
+                let segments = [
+                    ("Pocket Gold", snap.gold, GOLD),
+                    ("Bank Gold", snap.bank_gold, BLUE),
+                    ("Est. Bag Value", bag_value, GREEN),
+                ];
+                ui.horizontal(|ui| {
+                    label_nowrap(ui, small("TOTAL NET WORTH", TEXT_FAINT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        label_nowrap(ui, mono(gold(total), GOLD).strong().size(14.0));
+                    });
+                });
+                ui.add_space(4.0);
+                charts::stacked_wealth_bar(ui, &segments, 12.0);
+                ui.add_space(8.0);
+                let denom = total.max(1) as f32;
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for (name, val, col) in segments {
+                    let pct = val as f32 / denom * 100.0;
+                    charts::horizontal_bar_row(
+                        ui,
+                        name,
+                        &gold(val),
+                        &format!("{pct:.1}%"),
+                        val as f32 / denom,
+                        col,
+                    );
+                }
+            }
+        },
+    );
 }
 
 fn render_location_card(ui: &mut Ui, snap: &GameSnapshot, actions: &mut Vec<UiAction>) {
@@ -221,7 +945,6 @@ fn render_targets_card(
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            // Key hint [1]..[9]
                             pill(
                                 ui,
                                 format!("{}", t.index),
@@ -293,202 +1016,97 @@ fn render_targets_card(
     }
 }
 
-fn render_stats_card(ui: &mut Ui, snap: &GameSnapshot, actions: &mut Vec<UiAction>) {
-    let s = &snap.stats;
+fn render_session_drops_card(
+    ui: &mut Ui,
+    session: &SessionTracker,
+    actions: &mut Vec<UiAction>,
+) {
+    let title = format!("Session Loot Feed ({})", session.drops.len());
     card_titled(
         ui,
-        "Character Stats",
+        &title,
         |ui| {
-            if ghost_button(ui, format!("{} Details", icons::CHART_BAR), GOLD)
-                .on_hover_text("Open full Stats, End Damage, eHP, Buffs & Triggers (Ctrl+2)")
-                .clicked()
-            {
-                actions.push(UiAction::OpenTab(ActiveTab::Stats));
-            }
-            if s.hp_total > 0 || s.mp_total > 0 {
-                pill(ui, format!("MP {}", s.mp_total), BLUE);
-                pill(ui, format!("HP {}", s.hp_total), RED);
+            if session.total_drop_value > 0 {
+                pill(
+                    ui,
+                    format!("~{} g", format_compact(session.total_drop_value as f64)),
+                    GOLD,
+                );
             }
         },
         |ui| {
-            let fallback_rows;
-            let entries: &[FullStatEntry] = if !s.table.is_empty() {
-                &s.table
-            } else {
-                fallback_rows = vec![
-                    FullStatEntry { name: "CON", group: 0, row: s.con.clone() },
-                    FullStatEntry { name: "STR", group: 0, row: s.str_stat.clone() },
-                    FullStatEntry { name: "DEX", group: 0, row: s.dex.clone() },
-                    FullStatEntry { name: "INT", group: 0, row: s.int_stat.clone() },
-                ];
-                &fallback_rows
-            };
+            if session.drops.is_empty() {
+                empty_state(
+                    ui,
+                    icons::STAR,
+                    "No drops looted yet",
+                    "Items looted from mobs this session will appear here with estimated market value.",
+                );
+                return;
+            }
 
-            let fmt_plain = |v: i32| -> String {
-                if v != 0 {
-                    v.to_string()
-                } else {
-                    "—".into()
-                }
-            };
-            let fmt_signed = |v: i32| -> String {
-                if v > 0 {
-                    format!("+{v}")
-                } else if v < 0 {
-                    v.to_string()
-                } else {
-                    "—".into()
-                }
-            };
-
-            egui::Grid::new("overview_stats_grid")
-                .num_columns(7)
-                .striped(true)
-                .spacing([12.0, 4.0])
-                .min_col_width(34.0)
-                .show(ui, |ui| {
-                    header_text(ui, "Stat");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        header_text(ui, "Base");
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        header_text(ui, "Guild");
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        header_text(ui, "EQ");
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        header_text(ui, "Magic");
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        header_text(ui, "Pres");
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        label_nowrap(ui, RichText::new("Total").size(11.5).strong().color(GOLD));
-                    });
-                    ui.end_row();
-
-                    let mut prev_group = entries.first().map(|e| e.group).unwrap_or(0);
-                    for entry in entries {
-                        if entry.group != prev_group {
-                            for _ in 0..7 {
-                                ui.separator();
-                            }
-                            ui.end_row();
-                            prev_group = entry.group;
-                        }
-                        let r = &entry.row;
-                        label_nowrap(
-                            ui,
-                            RichText::new(entry.name)
-                                .size(12.0)
-                                .strong()
-                                .color(theme::stat_color(entry.name)),
-                        );
-
-                        let right_num = |ui: &mut Ui, txt: String, col: Color32| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                label_nowrap(ui, mono(txt, col));
-                            });
-                        };
-
-                        right_num(
-                            ui,
-                            fmt_plain(r.base),
-                            if r.base != 0 { TEXT } else { TEXT_FAINT },
-                        );
-                        right_num(
-                            ui,
-                            fmt_plain(r.guild),
-                            if r.guild != 0 { TEXT_DIM } else { TEXT_FAINT },
-                        );
-                        right_num(
-                            ui,
-                            fmt_plain(r.eq),
-                            if r.eq != 0 { GOLD } else { TEXT_FAINT },
-                        );
-                        right_num(
-                            ui,
-                            fmt_signed(r.magic),
-                            if r.magic > 0 {
-                                GREEN
-                            } else if r.magic < 0 {
-                                RED
-                            } else {
-                                TEXT_FAINT
-                            },
-                        );
-                        right_num(
-                            ui,
-                            fmt_signed(r.presents),
-                            if r.presents > 0 {
-                                GREEN
-                            } else if r.presents < 0 {
-                                RED
-                            } else {
-                                TEXT_FAINT
-                            },
-                        );
-
-                        let boosted = r.magic > 0 || r.presents > 0;
-                        let debuffed = r.magic < 0 || r.presents < 0;
-                        let total = r.computed_total();
-                        let total_col = if boosted {
-                            GREEN
-                        } else if debuffed {
-                            RED
-                        } else {
-                            TEXT
-                        };
-                        let total_txt = if boosted {
-                            format!("{total} {}", icons::CARET_UP)
-                        } else if debuffed {
-                            format!("{total} {}", icons::CARET_DOWN)
-                        } else {
-                            total.to_string()
-                        };
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            label_nowrap(ui, mono(total_txt, total_col).strong()).on_hover_text(
-                                format!(
-                                    "{}: {} total (Base {}, Guild {}, EQ {}, Magic {}, Presents {})",
-                                    entry.name, total, r.base, r.guild, r.eq, r.magic, r.presents
-                                ),
+            let now_secs = session.elapsed_secs();
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (i, d) in session.drops.iter().take(8).enumerate() {
+                let ago_secs = (now_secs - d.elapsed_secs).max(0.0) as u64;
+                let frame_resp = egui::Frame::NONE
+                    .fill(Color32::from_rgb(0x1A, 0x1D, 0x26))
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            label_nowrap(
+                                ui,
+                                RichText::new(icons::STAR).size(12.0).color(GOLD),
                             );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                label_trunc(
+                                    ui,
+                                    RichText::new(format!("{} x{}", d.item_name, d.qty))
+                                        .strong()
+                                        .color(TEXT),
+                                );
+                                label_trunc(
+                                    ui,
+                                    small(
+                                        format!("{} • {} ago", d.mob_name, format_duration(ago_secs)),
+                                        TEXT_DIM,
+                                    ),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let val = d.total_value();
+                                if val > 0 {
+                                    pill(ui, format!("{} g", format_compact(val as f64)), GREEN);
+                                }
+                            });
                         });
-                        ui.end_row();
-                    }
-                });
-        },
-    );
-}
+                    })
+                    .response;
 
-fn render_guilds_card(ui: &mut Ui, snap: &GameSnapshot) {
-    let total_glvl: i32 = snap.guilds.iter().map(|g| g.level).sum();
-    let max_lvl = snap
-        .guilds
-        .iter()
-        .map(|g| g.level)
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
-
-    card_titled(
-        ui,
-        &format!("Guilds ({})", snap.guilds.len()),
-        |ui| {
-            pill(ui, format!("{total_glvl} total lv"), GREEN);
-        },
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            for g in &snap.guilds {
-                ui.horizontal(|ui| {
-                    label_trunc(ui, RichText::new(&g.name).color(TEXT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        label_nowrap(ui, mono(format!("Lv. {:>2}", g.level), GREEN).strong());
-                        let ratio = (g.level as f32 / max_lvl).clamp(0.08, 1.0);
-                        progress(ui, ratio, GREEN, 80.0, 6.0);
-                    });
-                });
+                let interact = ui.interact(
+                    frame_resp.rect,
+                    ui.make_persistent_id(("session_drop_row", i)),
+                    Sense::click(),
+                );
+                if interact.hovered() {
+                    ui.painter().rect_stroke(
+                        frame_resp.rect,
+                        CornerRadius::same(7),
+                        Stroke::new(1.0_f32, mix(BORDER_HI, GOLD, 0.45)),
+                        StrokeKind::Inside,
+                    );
+                }
+                if interact
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!("Click to search \"{}\" on Market", d.item_name))
+                    .clicked()
+                {
+                    actions.push(UiAction::WebSearch(d.item_name.clone()));
+                }
             }
         },
     );

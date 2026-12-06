@@ -140,6 +140,7 @@ impl TrackerApp {
                     }
 
                     self.last_loc_id = snap.location.location_id;
+                    self.session.update(&snap, moved);
 
                     // Record location visits & mobs seen in room
                     if moved {
@@ -218,6 +219,33 @@ impl TrackerApp {
                                                         &item.name,
                                                         mob_reg,
                                                         gained,
+                                                    );
+                                                    let est_unit = self
+                                                        .price_db
+                                                        .buy_summary_for_item(item.item_id)
+                                                        .map(|s| s.max_price)
+                                                        .or_else(|| {
+                                                            self.price_db
+                                                                .market_info_for_item(item.item_id)
+                                                                .and_then(|m| {
+                                                                    m.best_buy
+                                                                        .as_ref()
+                                                                        .map(|q| q.price)
+                                                                        .or_else(|| {
+                                                                            m.lowest_sell
+                                                                                .as_ref()
+                                                                                .map(|q| q.price)
+                                                                        })
+                                                                })
+                                                        })
+                                                        .unwrap_or(0);
+                                                    self.session.record_drop(
+                                                        mob_name,
+                                                        item.item_id,
+                                                        &item.name,
+                                                        gained,
+                                                        est_unit,
+                                                        mob_reg,
                                                     );
                                                     self.last_drop_note = format!(
                                                         "Drop: {} -> {} (+{})",
