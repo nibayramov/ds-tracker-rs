@@ -271,8 +271,9 @@ impl TrackerApp {
             Pos2::new(mini_rect.right() + 12.0, rect.top() + 8.0),
             Pos2::new(text_right.max(mini_rect.right() + 80.0), rect.bottom() - 8.0),
         );
+        let scroll_clip = ui.clip_rect();
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-            ui.set_clip_rect(body_rect);
+            ui.set_clip_rect(scroll_clip.intersect(body_rect));
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
 
             ui.horizontal(|ui| {
