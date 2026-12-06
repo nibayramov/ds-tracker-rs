@@ -616,6 +616,7 @@ impl DarkSwordsReader {
         if edit_ctrl == 0 || menu_item == 0 {
             return false;
         }
+        let map_hwnd = self.read_u32(map_form + 0x180) as usize as HWND;
         let edit_hwnd = self.read_u32(edit_ctrl + 0x180) as usize as HWND;
         let popup_hwnd = self.read_u32(popup_list + 0x10) as usize as HWND;
         let menu_cmd = self.read_u16(menu_item + 0x50) as usize;
@@ -629,7 +630,20 @@ impl DarkSwordsReader {
             .chain(std::iter::once(0))
             .collect();
         const WM_COMMAND: u32 = 0x0111;
+        const VK_SPACE: usize = 0x20;
+        let lparam_space_up: isize = 1 | (0x39 << 16) | (1 << 30) | (1 << 31);
+        let is_moving = self
+            .read_mem(map_form + 0x445, 1)
+            .first()
+            .copied()
+            .unwrap_or(0)
+            != 0;
         unsafe {
+            // 0. If already auto-walking ([TMapForm + 0x445] != 0), stop the current route first.
+            //    TMapForm.OnKeyUp(VK_SPACE) calls TDSMap.StopMoving synchronously without checking focus.
+            if is_moving && !map_hwnd.is_null() {
+                SendMessageW(map_hwnd, WM_KEYUP, VK_SPACE, lparam_space_up);
+            }
             // 1. Put location ID into TMapForm.Edit1 (synchronous so `wide` stays valid)
             SendMessageW(edit_hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
             // 2. Post WM_COMMAND asynchronously to TTntPopupList.FWindow -> TTntMenuItem.Click ->
