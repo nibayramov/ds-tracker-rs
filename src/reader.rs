@@ -630,11 +630,13 @@ impl DarkSwordsReader {
             .collect();
         const WM_COMMAND: u32 = 0x0111;
         unsafe {
-            // 1. Put location ID into TMapForm.Edit1
+            // 1. Put location ID into TMapForm.Edit1 (synchronous so `wide` stays valid)
             SendMessageW(edit_hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
-            // 2. Dispatch WM_COMMAND to TTntPopupList.FWindow -> TTntMenuItem.Click -> MoveToLocation
-            //    Works unfocused, requires no mouse/keyboard input, and never beeps.
-            SendMessageW(popup_hwnd, WM_COMMAND, menu_cmd, 0);
+            // 2. Post WM_COMMAND asynchronously to TTntPopupList.FWindow -> TTntMenuItem.Click ->
+            //    MoveToLocation. Must use PostMessageW (not SendMessageW) because an unreachable
+            //    destination opens a modal "Cannot find the path." dialog that would otherwise
+            //    block ds-tracker-rs's UI thread until dismissed.
+            PostMessageW(popup_hwnd, WM_COMMAND, menu_cmd, 0);
         }
         true
     }
