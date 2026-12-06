@@ -6,7 +6,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2,
 };
 
-use crate::app::state::{HoverSlotKind, HoveredSlotHint, UiAction};
+use crate::app::state::{BuildArchetype, HoverSlotKind, HoveredSlotHint, UiAction};
 use crate::app::TrackerApp;
 use crate::reader::{GameSnapshot, GearItem};
 use crate::ui::theme::*;
@@ -47,6 +47,7 @@ impl TrackerApp {
         ui: &mut Ui,
         snap: &GameSnapshot,
         summary: &GearSummary<'_>,
+        active_build: BuildArchetype,
         gear_fp: u64,
     ) {
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
@@ -89,7 +90,13 @@ impl TrackerApp {
 
                         // Center Character Core spine
                         let spine_h = SLOT_SIZE * 5.0 + ROW_GAP * 4.0;
-                        render_character_core(ui, snap, summary, Vec2::new(CORE_WIDTH, spine_h));
+                        render_character_core(
+                            ui,
+                            snap,
+                            summary,
+                            active_build,
+                            Vec2::new(CORE_WIDTH, spine_h),
+                        );
 
                         // Right column
                         ui.vertical(|ui| {
@@ -483,6 +490,7 @@ fn render_character_core(
     ui: &mut Ui,
     snap: &GameSnapshot,
     summary: &GearSummary<'_>,
+    active_build: BuildArchetype,
     size: Vec2,
 ) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -515,19 +523,19 @@ fn render_character_core(
     // Vertically centered vitals inside the spine
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(6.0, 14.0)))
+            .max_rect(rect.shrink2(Vec2::new(6.0, 10.0)))
             .layout(egui::Layout::top_down(egui::Align::Center)),
     );
-    child.spacing_mut().item_spacing.y = 14.0;
+    child.spacing_mut().item_spacing.y = 8.0;
 
     // Character Level
     child.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        label_nowrap(ui, RichText::new("LEVEL").size(9.5).color(TEXT_FAINT));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        label_nowrap(ui, RichText::new("LEVEL").size(9.0).color(TEXT_FAINT));
         label_nowrap(
             ui,
             RichText::new(format!("{}", snap.level))
-                .size(20.0)
+                .size(18.0)
                 .strong()
                 .color(GOLD),
         );
@@ -535,29 +543,193 @@ fn render_character_core(
 
     core_divider(&mut child);
 
-    // Equipped slots
-    core_stat(
-        &mut child,
-        "SLOTS",
-        &format!("{}/12", snap.gear.len()),
-        TEXT,
-    );
+    // Average equipped item level
+    let (ilvl_sum, ilvl_cnt) = snap
+        .gear
+        .iter()
+        .filter(|g| g.item_level > 0)
+        .fold((0i32, 0i32), |(s, c), g| (s + g.item_level, c + 1));
+    if ilvl_cnt > 0 {
+        let avg_ilvl = (ilvl_sum as f32 / ilvl_cnt as f32).round() as i32;
+        let gap = snap.level - avg_ilvl;
+        let ilvl_col = if gap <= 15 {
+            GREEN
+        } else if gap <= 35 {
+            AMBER
+        } else {
+            RED
+        };
+        core_stat(&mut child, "AVG ILVL", &avg_ilvl.to_string(), ilvl_col);
+    } else {
+        core_stat(&mut child, "AVG ILVL", "—", TEXT_FAINT);
+    }
 
-    // Weight
-    core_stat(
-        &mut child,
-        "WEIGHT",
-        &summary.total_weight.to_string(),
-        TEXT_DIM,
-    );
+    // Max HP
+    if snap.stats.hp_total > 0 {
+        let hp_str = fmt_compact_i32(snap.stats.hp_total);
+        let resp = child
+            .vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                label_nowrap(ui, RichText::new("HP").size(9.0).color(TEXT_FAINT));
+                label_nowrap(
+                    ui,
+                    mono(hp_str, Color32::from_rgb(0xE0, 0x6C, 0x75))
+                        .size(13.0)
+                        .strong(),
+                );
+            })
+            .response;
+        resp.on_hover_text(format!("Max HP: {}", snap.stats.hp_total));
+    } else {
+        core_stat(&mut child, "HP", "—", TEXT_FAINT);
+    }
 
-    // Enchanted count
-    core_stat(
-        &mut child,
-        "ENCHANTS",
-        &summary.enchanted_count.to_string(),
-        BLUE,
-    );
+    // Dynamic build-specific combat stats (adapts to DEX / STR / Mage / Tank / Hybrid)
+    let table_stat = |name: &str| -> i32 {
+        snap.stats
+            .table
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.row.computed_total())
+            .unwrap_or(0)
+    };
+    let min_dam = table_stat("MIN.DAM");
+    let max_dam = table_stat("MAX.DAM");
+    let min_mag = table_stat("MIN.MAG.DAM");
+    let max_mag = table_stat("MAX.MAG.DAM");
+    let chth = table_stat("CHTH");
+    let ac = table_stat("AC");
+    let abs = table_stat("ABS");
+    let chtc = table_stat("CHTC");
+    let mp_regen = table_stat("MP REGEN");
+
+    match active_build {
+        BuildArchetype::DexMelee => {
+            core_range_stat(&mut child, "DAMAGE", min_dam, max_dam, AMBER, "Attack Damage");
+            let dex = snap.stats.dex.computed_total();
+            core_stat_tip(
+                &mut child,
+                "DEX",
+                &fmt_compact_i32(dex),
+                GREEN,
+                &format!("Dexterity: {dex}"),
+            );
+            core_pair_stat(
+                &mut child,
+                "HIT / AC",
+                chth,
+                ac,
+                TEAL,
+                &format!("Chance to Hit: {chth}  ·  AC: {ac}  ·  ABS: {abs}"),
+            );
+        }
+        BuildArchetype::StrMelee => {
+            core_range_stat(&mut child, "DAMAGE", min_dam, max_dam, AMBER, "Attack Damage");
+            let str_v = snap.stats.str_stat.computed_total();
+            core_stat_tip(
+                &mut child,
+                "STR",
+                &fmt_compact_i32(str_v),
+                Color32::from_rgb(0xE0, 0x6C, 0x75),
+                &format!("Strength: {str_v}"),
+            );
+            core_pair_stat(
+                &mut child,
+                "HIT / ABS",
+                chth,
+                abs,
+                TEAL,
+                &format!("Chance to Hit: {chth}  ·  ABS: {abs}  ·  AC: {ac}"),
+            );
+        }
+        BuildArchetype::Mage => {
+            if snap.stats.mp_total > 0 {
+                core_stat_tip(
+                    &mut child,
+                    "MANA",
+                    &fmt_compact_i32(snap.stats.mp_total),
+                    BLUE,
+                    &format!("Max Mana: {}  ·  MP Regen: +{mp_regen}", snap.stats.mp_total),
+                );
+            } else {
+                core_stat(&mut child, "MANA", "—", TEXT_FAINT);
+            }
+            core_range_stat(
+                &mut child,
+                "MAG DAM",
+                min_mag,
+                max_mag,
+                Color32::from_rgb(0xC6, 0x78, 0xDD),
+                "Magic Damage",
+            );
+            let int_v = snap.stats.int_stat.computed_total();
+            core_pair_stat(
+                &mut child,
+                "INT / CHTC",
+                int_v,
+                chtc,
+                BLUE,
+                &format!("Intelligence: {int_v}  ·  Chance to Cast: {chtc}"),
+            );
+        }
+        BuildArchetype::Tank => {
+            core_stat_tip(
+                &mut child,
+                "AC",
+                &fmt_compact_i32(ac),
+                BLUE,
+                &format!("Armor Class: {ac}"),
+            );
+            core_stat_tip(
+                &mut child,
+                "ABS",
+                &fmt_compact_i32(abs),
+                TEAL,
+                &format!("Absorption: {abs}"),
+            );
+            let con = snap.stats.con.computed_total();
+            core_stat_tip(
+                &mut child,
+                "CON",
+                &fmt_compact_i32(con),
+                AMBER,
+                &format!("Constitution: {con}"),
+            );
+        }
+        BuildArchetype::Hybrid => {
+            if snap.stats.mp_total > 0 {
+                core_stat_tip(
+                    &mut child,
+                    "MANA",
+                    &fmt_compact_i32(snap.stats.mp_total),
+                    BLUE,
+                    &format!("Max Mana: {}  ·  MP Regen: +{mp_regen}", snap.stats.mp_total),
+                );
+            } else {
+                core_stat(&mut child, "MANA", "—", TEXT_FAINT);
+            }
+            if max_mag > max_dam {
+                core_range_stat(
+                    &mut child,
+                    "MAG DAM",
+                    min_mag,
+                    max_mag,
+                    Color32::from_rgb(0xC6, 0x78, 0xDD),
+                    "Magic Damage",
+                );
+            } else {
+                core_range_stat(&mut child, "DAMAGE", min_dam, max_dam, AMBER, "Attack Damage");
+            }
+            core_pair_stat(
+                &mut child,
+                "HIT / AC",
+                chth,
+                ac,
+                TEAL,
+                &format!("Chance to Hit: {chth}  ·  AC: {ac}  ·  ABS: {abs}"),
+            );
+        }
+    }
 
     // Lowest durability
     let (dur_val, dur_col, dur_tip) = match summary.lowest_durability {
@@ -588,8 +760,73 @@ fn core_divider(ui: &mut Ui) {
 
 fn core_stat(ui: &mut Ui, caption: &str, value: &str, color: Color32) {
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        label_nowrap(ui, RichText::new(caption).size(9.5).color(TEXT_FAINT));
-        label_nowrap(ui, mono(value, color).size(13.5).strong());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        label_nowrap(ui, RichText::new(caption).size(9.0).color(TEXT_FAINT));
+        label_nowrap(ui, mono(value, color).size(13.0).strong());
     });
+}
+
+fn core_stat_tip(ui: &mut Ui, caption: &str, value: &str, color: Color32, tip: &str) {
+    let resp = ui
+        .vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            label_nowrap(ui, RichText::new(caption).size(9.0).color(TEXT_FAINT));
+            label_nowrap(ui, mono(value, color).size(13.0).strong());
+        })
+        .response;
+    resp.on_hover_text(tip);
+}
+
+fn core_range_stat(
+    ui: &mut Ui,
+    caption: &str,
+    min_v: i32,
+    max_v: i32,
+    color: Color32,
+    label: &str,
+) {
+    if max_v > 0 {
+        let txt = format!("{}-{}", fmt_compact_i32(min_v), fmt_compact_i32(max_v));
+        let resp = ui
+            .vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                label_nowrap(ui, RichText::new(caption).size(9.0).color(TEXT_FAINT));
+                label_nowrap(ui, mono(txt, color).size(11.0).strong());
+            })
+            .response;
+        resp.on_hover_text(format!("{label}: {min_v}–{max_v}"));
+    } else {
+        core_stat(ui, caption, "—", TEXT_FAINT);
+    }
+}
+
+fn core_pair_stat(ui: &mut Ui, caption: &str, a: i32, b: i32, color: Color32, tip: &str) {
+    if a > 0 || b > 0 {
+        let txt = format!("{}/{}", fmt_compact_i32(a), fmt_compact_i32(b));
+        let resp = ui
+            .vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                label_nowrap(ui, RichText::new(caption).size(9.0).color(TEXT_FAINT));
+                label_nowrap(ui, mono(txt, color).size(11.5).strong());
+            })
+            .response;
+        resp.on_hover_text(tip);
+    } else {
+        core_stat(ui, caption, "—", TEXT_FAINT);
+    }
+}
+
+fn fmt_compact_i32(v: i32) -> String {
+    if v >= 100_000 {
+        format!("{}k", (v as f32 / 1_000.0).round() as i32)
+    } else if v >= 1_000 {
+        let k = v as f32 / 1_000.0;
+        if (k * 10.0).round() as i32 % 10 == 0 {
+            format!("{}k", k.round() as i32)
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        v.to_string()
+    }
 }

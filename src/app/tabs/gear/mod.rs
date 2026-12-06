@@ -132,7 +132,7 @@ impl TrackerApp {
                             .id_salt("gear_left_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                self.render_gear_pane(ui, snap, &summary, gear_fp);
+                                self.render_gear_pane(ui, snap, &summary, active_build, gear_fp);
                             });
                     },
                 );
@@ -204,7 +204,7 @@ impl TrackerApp {
                             .id_salt("gear_left_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                self.render_gear_pane(ui, snap, &summary, gear_fp);
+                                self.render_gear_pane(ui, snap, &summary, active_build, gear_fp);
                             });
                     },
                 );
@@ -277,7 +277,9 @@ impl TrackerApp {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                     match self.gear_subtab {
-                        GearSubTab::Equipped => self.render_gear_pane(ui, snap, &summary, gear_fp),
+                        GearSubTab::Equipped => {
+                            self.render_gear_pane(ui, snap, &summary, active_build, gear_fp)
+                        }
                         GearSubTab::Inventory => self.render_inventory_view(
                             ui,
                             snap,
