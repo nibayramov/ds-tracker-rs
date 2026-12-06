@@ -8,14 +8,14 @@ use super::model::{durability_pct, StatKind};
 use super::prefs::{ContentFocus, GearRecPrefs, StatPriority, StatWeightKey, WeaponKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OffhandStyle {
+pub(crate) enum OffhandStyle {
     DualWield,
     Shield,
     Flexible,
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct BuildContext {
+pub(crate) struct BuildContext {
     pub archetype: BuildArchetype,
     pub reason: String,
     pub preferred_weapons: [bool; 6],
@@ -57,7 +57,7 @@ impl BuildContext {
 }
 
 /// Classify a weapon's class from its base name.
-pub(super) fn classify_weapon_kind(base_name: &str) -> WeaponKind {
+pub(crate) fn classify_weapon_kind(base_name: &str) -> WeaponKind {
     let n = base_name.to_ascii_lowercase();
     let has = |keys: &[&str]| keys.iter().any(|k| n.contains(k));
     if has(&["dagger", "knife", "fang", "dirk", "stiletto", "sai"]) {
@@ -80,7 +80,7 @@ pub(super) fn classify_weapon_kind(base_name: &str) -> WeaponKind {
 /// Automatically detect the player's build, preferred weapon class(es), and off-hand style
 /// from permanent stats (`base + guild + eq`, immune to temporary magic buffs),
 /// learned skills & guilds, and equipped gear.
-pub(super) fn detect_build(snap: &GameSnapshot) -> BuildContext {
+pub(crate) fn detect_build(snap: &GameSnapshot) -> BuildContext {
     // Permanent stat investment (exclude temporary `magic` buffs like Tiger Strength / Feline Grace)
     let perm = |r: &crate::reader::StatRow| -> i32 {
         let p = r.base + r.guild + r.eq;

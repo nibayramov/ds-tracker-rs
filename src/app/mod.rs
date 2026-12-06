@@ -100,7 +100,11 @@ pub struct TrackerApp {
     shop_map_rx: Option<Receiver<HashMap<String, Vec<(String, i32)>>>>,
     skill_filter: SkillFilter,
     skill_search: String,
-    skill_sort_by_level: bool,
+    skill_sort: SkillSort,
+    skill_sort_asc: bool,
+    skill_category: Option<&'static str>,
+    skill_selected: Option<String>,
+    skill_group_by_category: bool,
 
     // ── Redesign UI state ──
     /// Latest event, shown in the status bar.
@@ -203,7 +207,11 @@ impl TrackerApp {
             },
             skill_filter: SkillFilter::All,
             skill_search: String::new(),
-            skill_sort_by_level: true,
+            skill_sort: SkillSort::Level,
+            skill_sort_asc: false,
+            skill_category: None,
+            skill_selected: None,
+            skill_group_by_category: false,
             event: None,
             show_automation: false,
             confirm_clear_db: false,

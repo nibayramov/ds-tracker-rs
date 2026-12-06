@@ -58,6 +58,14 @@ pub enum SkillFilter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SkillSort {
+    Level,
+    Progress,
+    Name,
+    Category,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WorldSubTab {
     Mobs,
     Locations,

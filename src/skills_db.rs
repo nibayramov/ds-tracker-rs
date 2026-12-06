@@ -1,12 +1,85 @@
+//! DarkSwords skill & spell metadata: categories, source guilds, activation types,
+//! live stat scaling hints, weapon requirements, and tactical tips.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkillActivation {
+    Passive,
+    Active,
+    Spell,
+    Toggle,
+    Racial,
+}
+
+impl SkillActivation {
+    pub fn label(self) -> &'static str {
+        match self {
+            SkillActivation::Passive => "Passive",
+            SkillActivation::Active => "Active",
+            SkillActivation::Spell => "Spell",
+            SkillActivation::Toggle => "Toggle",
+            SkillActivation::Racial => "Racial",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WeaponReq {
+    Any,
+    Dagger,
+    Sword,
+    Axe,
+    Mace,
+    Spear,
+    Staff,
+    Shield,
+    DualWield,
+}
+
+impl WeaponReq {
+    pub fn label(self) -> &'static str {
+        match self {
+            WeaponReq::Any => "Any",
+            WeaponReq::Dagger => "Dagger",
+            WeaponReq::Sword => "Blade / Sword",
+            WeaponReq::Axe => "Axe",
+            WeaponReq::Mace => "Mace / Club",
+            WeaponReq::Spear => "Spear / Polearm",
+            WeaponReq::Staff => "Staff",
+            WeaponReq::Shield => "Shield",
+            WeaponReq::DualWield => "Dual-Wield",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            WeaponReq::Any => "",
+            WeaponReq::Dagger => "Dagger",
+            WeaponReq::Sword => "Blade",
+            WeaponReq::Axe => "Axe",
+            WeaponReq::Mace => "Mace",
+            WeaponReq::Spear => "Spear",
+            WeaponReq::Staff => "Staff",
+            WeaponReq::Shield => "Shield",
+            WeaponReq::DualWield => "Dual-Wield",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct SkillMeta {
     pub category: &'static str,
     pub source: &'static str,
+    pub activation: SkillActivation,
     pub short_desc: &'static str,
     pub description: &'static str,
+    pub scaling_stats: &'static [&'static str],
+    pub weapon_req: WeaponReq,
     pub typical_max: i32,
+    pub tip: &'static str,
 }
 
-/// Look up description, category, source guild, and typical max level for a DarkSwords skill or spell.
+/// Look up description, category, source guild, activation, scaling, and typical max level
+/// for a DarkSwords skill or spell.
 pub fn lookup_skill(name: &str) -> SkillMeta {
     let key = name.trim().to_lowercase();
     match key.as_str() {
@@ -14,267 +87,514 @@ pub fn lookup_skill(name: &str) -> SkillMeta {
         "backstab" => SkillMeta {
             category: "Combat",
             source: "Assassins Guild",
+            activation: SkillActivation::Active,
             short_desc: "Massive surprise dagger strike",
             description: "Delivers a devastating surprise strike with a dagger against an unwary target (or randomly during combat). Damage scales strongly with total weapon damage, DEX, and skill level.",
+            scaling_stats: &["DEX", "MIN.DAM", "MAX.DAM", "CHTH"],
+            weapon_req: WeaponReq::Dagger,
             typical_max: 20,
+            tip: "Pair with Stealth or Elf Shadowdance for stacking trigger chances. Use \\skills in chat to check exact trigger %.",
         },
         "dual weapon" | "dual wield" => SkillMeta {
             category: "Passive",
             source: "Assassins / Fencing",
+            activation: SkillActivation::Passive,
             short_desc: "Wield two weapons simultaneously",
             description: "Allows equipping a second weapon in your off-hand instead of a shield. Higher levels increase off-hand hit chance, attack efficiency, and overall dual-wield damage.",
+            scaling_stats: &["DEX", "CHTH", "MIN.DAM", "MAX.DAM"],
+            weapon_req: WeaponReq::DualWield,
             typical_max: 40,
+            tip: "Core foundation for Dual Dagger PvE builds. Keep this maxed alongside Two-Weapon Defense.",
         },
         "stealth" => SkillMeta {
             category: "Utility",
             source: "Assassins / Thieves",
+            activation: SkillActivation::Active,
             short_desc: "Hide from enemies & enable ambushes",
             description: "Conceals you from monsters and players in the room. Allows initiating combat with Backstab and moving past aggressive mobs unseen. Higher levels reduce detection chance.",
+            scaling_stats: &["DEX"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Great for safely crossing high-level aggressive zones and setting up opening Backstab bursts.",
         },
         "disarm" => SkillMeta {
             category: "Control",
             source: "Assassins / Fencing",
+            activation: SkillActivation::Passive,
             short_desc: "Chance to knock away enemy weapon",
             description: "Chance during combat to disarm your opponent, temporarily removing their weapon and drastically reducing their physical damage output.",
+            scaling_stats: &["DEX", "CHTH"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Especially valuable against hard-hitting weapon-wielding bosses and melee PvP opponents.",
         },
         "open wounds" => SkillMeta {
             category: "Combat",
             source: "Assassins Guild",
+            activation: SkillActivation::Passive,
             short_desc: "Inflicts bleeding damage over time",
             description: "Chance on physical hit to inflict bleeding wounds on the target, dealing continuous HP loss over several combat ticks.",
+            scaling_stats: &["DEX", "MIN.DAM", "MAX.DAM"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Triggers frequently on fast dual-wield hits and adds steady free DPS on high-HP monsters.",
         },
-        "dagger mastery" => SkillMeta {
+        "dagger mastery" | "daggers" => SkillMeta {
             category: "Mastery",
             source: "Weapon Mastery",
+            activation: SkillActivation::Passive,
             short_desc: "Bonus damage & accuracy with daggers",
             description: "Increases physical damage, hit chance (CHTH), and critical effectiveness when fighting with daggers/knives.",
+            scaling_stats: &["DEX", "CHTH", "MIN.DAM", "MAX.DAM"],
+            weapon_req: WeaponReq::Dagger,
             typical_max: 20,
+            tip: "Directly improves both normal dagger swings and Backstab reliability.",
         },
         "blade mastery" => SkillMeta {
             category: "Mastery",
             source: "Weapon Mastery",
+            activation: SkillActivation::Passive,
             short_desc: "Bonus damage & accuracy with blades",
             description: "Increases physical damage and hit chance (CHTH) when wielding swords and bladed weapons.",
+            scaling_stats: &["STR", "DEX", "CHTH"],
+            weapon_req: WeaponReq::Sword,
             typical_max: 20,
+            tip: "Only active while a sword or blade is equipped in your main or off-hand.",
         },
         "axe mastery" => SkillMeta {
             category: "Mastery",
             source: "Weapon Mastery",
+            activation: SkillActivation::Passive,
             short_desc: "Bonus damage & accuracy with axes",
             description: "Increases physical damage and hit chance (CHTH) when wielding axes.",
+            scaling_stats: &["STR", "CHTH"],
+            weapon_req: WeaponReq::Axe,
             typical_max: 20,
+            tip: "Strong synergy with STR-focused heavy damage builds.",
         },
         "mace mastery" | "club mastery" => SkillMeta {
             category: "Mastery",
             source: "Weapon Mastery",
+            activation: SkillActivation::Passive,
             short_desc: "Bonus damage & accuracy with maces",
             description: "Increases physical damage and hit chance (CHTH) when wielding maces, hammers, or clubs.",
+            scaling_stats: &["STR", "CHTH"],
+            weapon_req: WeaponReq::Mace,
             typical_max: 20,
+            tip: "Only active while wielding a mace, hammer, or club.",
         },
         "spear mastery" | "polearm mastery" => SkillMeta {
             category: "Mastery",
             source: "Weapon Mastery",
+            activation: SkillActivation::Passive,
             short_desc: "Bonus damage & accuracy with spears",
             description: "Increases physical damage and hit chance (CHTH) when wielding spears and polearms.",
+            scaling_stats: &["STR", "DEX", "CHTH"],
+            weapon_req: WeaponReq::Spear,
             typical_max: 20,
+            tip: "Each equipped spear adds +50% extra damage to spear skills like Knockdown.",
         },
         "staff mastery" => SkillMeta {
             category: "Mastery",
             source: "Weapon Mastery",
+            activation: SkillActivation::Passive,
             short_desc: "Bonus effectiveness with staves",
             description: "Increases combat effectiveness and spellcasting synergy when wielding staves.",
+            scaling_stats: &["INT", "CHTC"],
+            weapon_req: WeaponReq::Staff,
             typical_max: 20,
+            tip: "Primary weapon mastery for mage builds—pair with Cast Chance (CHTC) gear.",
         },
 
         // --- Defense / Fencing / Warrior ---
         "defensive stance" => SkillMeta {
             category: "Defense",
             source: "Fencing / Guards",
+            activation: SkillActivation::Passive,
             short_desc: "Passively boosts AC & damage mitigation",
-            description: "Improves your defensive posture in combat, increasing Armor Class (AC) and reducing incoming physical hits as the skill levels up.",
+            description: "Improves your defensive posture in combat, increasing Armor Class (AC) and parrying/reducing incoming physical hits as the skill levels up.",
+            scaling_stats: &["AC", "DEX"],
+            weapon_req: WeaponReq::Any,
             typical_max: 40,
+            tip: "One of the strongest survivability passives in PvE—scales all the way to Lv. 40.",
         },
-        "tumble" => SkillMeta {
+        "tumble" | "dodge" => SkillMeta {
             category: "Defense",
             source: "Acrobats / Assassins",
-            short_desc: "Dodge incoming strikes & reduce damage",
-            description: "Grants agility-based evasion in combat, increasing your chance to dodge incoming physical attacks and mitigate burst damage.",
+            activation: SkillActivation::Passive,
+            short_desc: "Dodge incoming strikes & special attacks",
+            description: "Grants agility-based evasion in combat, increasing your chance to dodge incoming physical and special attacks to mitigate burst damage.",
+            scaling_stats: &["DEX", "AC"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Scales strongly with high DEX; essential for avoiding enemy special attacks.",
         },
-        "reflect shield" => SkillMeta {
+        "reflect shield" | "mirror shield" => SkillMeta {
             category: "Defense",
             source: "Defense / Guards",
+            activation: SkillActivation::Passive,
             short_desc: "Reflects part of incoming damage back",
             description: "Creates a defensive counter-effect that reflects a portion of incoming damage back onto the attacker.",
+            scaling_stats: &["AC", "HP"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Adds passive return damage against fast-hitting mobs and PvP burst.",
         },
         "two-weapon defense" => SkillMeta {
             category: "Defense",
             source: "Fencing / Duelists",
+            activation: SkillActivation::Passive,
             short_desc: "Parry & AC bonus while dual-wielding",
             description: "Grants bonus Armor Class (AC) and parry/deflection protection when fighting with weapons in both hands.",
+            scaling_stats: &["AC", "DEX"],
+            weapon_req: WeaponReq::DualWield,
             typical_max: 20,
+            tip: "Compensates for not carrying a shield when dual-wielding.",
         },
         "seeking blade" => SkillMeta {
             category: "Combat",
             source: "Fencing / Duelists",
+            activation: SkillActivation::Passive,
             short_desc: "Missed attacks can still land a hit",
             description: "Gives your attacks a chance to strike true even when a swing would normally miss the target's Armor Class.",
+            scaling_stats: &["CHTH", "DEX"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Huge DPS stabilizer when fighting higher-level or high-AC monsters.",
         },
         "riposte" => SkillMeta {
             category: "Combat",
             source: "Fencing / Duelists",
+            activation: SkillActivation::Passive,
             short_desc: "Counter-attack after parrying/dodging",
             description: "Automatically launches a swift counter-strike against an opponent after successfully deflecting or evading their blow.",
+            scaling_stats: &["AC", "DEX", "CHTH"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Synergizes directly with high AC, Tumble, and Defensive Stance.",
         },
         "focus attack" | "attack focus" => SkillMeta {
             category: "Combat",
             source: "Warriors / Duelists",
+            activation: SkillActivation::Active,
             short_desc: "Next strike deals maximum damage",
             description: "Active combat ability that focuses your strike, giving a high chance for your next physical hit to deal maximum possible damage.",
+            scaling_stats: &["MAX.DAM", "CHTH"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Use right before heavy hits or boss openers to guarantee top-end damage rolls.",
         },
         "berserk" | "rage" => SkillMeta {
             category: "Combat",
             source: "Barbarians",
+            activation: SkillActivation::Active,
             short_desc: "Boosts damage at the cost of defense",
             description: "Enters a battle frenzy that significantly increases physical damage output while lowering defensive Armor Class.",
+            scaling_stats: &["STR", "MIN.DAM", "MAX.DAM"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Best used when your healing or HP pool can comfortably absorb the extra incoming damage.",
         },
         "shield mastery" | "shield block" => SkillMeta {
             category: "Defense",
             source: "Knights / Guards",
+            activation: SkillActivation::Passive,
             short_desc: "Improves shield AC and block chance",
             description: "Enhances the defensive value of equipped shields, boosting Armor Class and chance to block incoming blows.",
+            scaling_stats: &["AC", "CON"],
+            weapon_req: WeaponReq::Shield,
             typical_max: 20,
+            tip: "Requires a shield in your off-hand to provide its defensive bonuses.",
         },
         "critical strike" | "deadly strike" => SkillMeta {
             category: "Combat",
             source: "Warriors / Assassins",
+            activation: SkillActivation::Passive,
             short_desc: "Increases critical hit chance",
             description: "Passively increases your chance to land devastating critical hits during physical combat.",
+            scaling_stats: &["DEX", "CHTH", "MAX.DAM"],
+            weapon_req: WeaponReq::Any,
             typical_max: 20,
+            tip: "Multiplies well with Grindstones and high weapon base damage.",
+        },
+        "knockdown" => SkillMeta {
+            category: "Control",
+            source: "Warriors / Polearms",
+            activation: SkillActivation::Active,
+            short_desc: "Stuns and knocks target down",
+            description: "Attempts to knock the opponent off their feet, briefly stunning them and opening them up to amplified follow-up strikes.",
+            scaling_stats: &["STR", "CHTH"],
+            weapon_req: WeaponReq::Spear,
+            typical_max: 20,
+            tip: "Particularly effective with a Spear in the main hand (+50% damage per equipped spear).",
+        },
+        "extra life" => SkillMeta {
+            category: "Defense",
+            source: "Survival / Guards",
+            activation: SkillActivation::Passive,
+            short_desc: "Survival revive mechanic on fatal blow",
+            description: "Provides a chance to survive a lethal hit and stay standing in combat instead of dying immediately.",
+            scaling_stats: &["CON", "HP"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 20,
+            tip: "Clutch safety net for soloing dangerous zones and boss encounters.",
+        },
+        "titanic might" => SkillMeta {
+            category: "Passive",
+            source: "Athletics",
+            activation: SkillActivation::Passive,
+            short_desc: "Increases maximum carry weight",
+            description: "Enhances physical carrying capacity so you can loot more drops and equip heavier armor without encumbering yourself.",
+            scaling_stats: &["STR", "CON"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 20,
+            tip: "Reduces town trips during long farming sessions.",
+        },
+        "vigor" | "survival specialist" => SkillMeta {
+            category: "Passive",
+            source: "Athletics / Survival",
+            activation: SkillActivation::Passive,
+            short_desc: "Boosts maximum HP scaling",
+            description: "Permanently increases your maximum Health (HP) scaling, improving survivability against heavy bursts.",
+            scaling_stats: &["CON", "HP"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 20,
+            tip: "Recommended for harder PvE zones when you need a larger HP buffer.",
+        },
+        "extreme metabolism" | "meditation" => SkillMeta {
+            category: "Passive",
+            source: "Athletics / Magic",
+            activation: SkillActivation::Passive,
+            short_desc: "Faster HP & MP regeneration ticks",
+            description: "Accelerates natural Health and/or Mana recovery ticks between and during encounters.",
+            scaling_stats: &["HP REGEN", "MP REGEN"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 20,
+            tip: "Cuts downtime between pulls while grinding.",
         },
 
         // --- Spells, Buffs & Healing ---
         "bears blood" | "bear's blood" => SkillMeta {
             category: "Buff",
             source: "Body Magic",
+            activation: SkillActivation::Spell,
             short_desc: "Increases maximum HP",
             description: "Defensive enhancement spell that boosts the target's maximum Health (HP) for its duration. Scales with spell level and magic power.",
+            scaling_stats: &["HP", "CON"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Keep active before pulling tough mobs or bosses for a bigger safety margin.",
         },
         "cure wounds" => SkillMeta {
             category: "Heal",
             source: "Healers Guild",
+            activation: SkillActivation::Spell,
             short_desc: "Restores health to a single target",
             description: "Restorative healing spell that immediately recovers HP for yourself or a targeted ally. Healing scales with spell level.",
+            scaling_stats: &["HP", "MP", "INT"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Core single-target sustain spell; bind to a quick macro for smooth solo grinding.",
         },
         "group heal" | "heal" => SkillMeta {
             category: "Heal",
             source: "Healers Guild",
+            activation: SkillActivation::Spell,
             short_desc: "Heals multiple allies at once",
             description: "Mass restorative spell that heals yourself and nearby party members simultaneously without needing to drop your enemy target.",
+            scaling_stats: &["HP", "MP", "INT"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Heals you without needing to untarget your current mob—very convenient in PvE.",
         },
         "first aid" => SkillMeta {
             category: "Heal",
             source: "Universal",
+            activation: SkillActivation::Active,
             short_desc: "Basic self-healing & bandage recovery",
             description: "Quick emergency field recovery ability that restores a modest amount of HP outside or during combat.",
+            scaling_stats: &["HP"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Reliable early-game sustain (Lv. 1–100) before Healers / Academy of Life spells come online.",
         },
         "steel body" => SkillMeta {
             category: "Buff",
             source: "Body Magic",
+            activation: SkillActivation::Spell,
             short_desc: "Boosts CON and physical toughness",
             description: "Hardens the body, increasing Constitution (CON) and physical survivability for its duration.",
+            scaling_stats: &["CON", "HP"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Stacks well with Bear's Blood for maximum tankiness.",
         },
         "feline grace" => SkillMeta {
             category: "Buff",
             source: "Agility Magic",
+            activation: SkillActivation::Spell,
             short_desc: "Boosts DEX, accuracy, and evasion",
             description: "Enhances reflexes, increasing Dexterity (DEX), Chance to Hit (CHTH), and Armor Class (AC).",
+            scaling_stats: &["DEX", "CHTH", "AC"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Top-priority buff for Agile / DEX builds and Elves.",
         },
-        "titans strength" | "titan's strength" => SkillMeta {
+        "titans strength" | "titan's strength" | "tiger strength" | "tiger's strength" => SkillMeta {
             category: "Buff",
             source: "Strength Magic",
+            activation: SkillActivation::Spell,
             short_desc: "Boosts STR and melee damage",
             description: "Infuses the target with immense might, increasing Strength (STR) and melee physical damage.",
+            scaling_stats: &["STR", "MIN.DAM", "MAX.DAM"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Keep active alongside Frenzy for maximum melee clear speed.",
+        },
+        "frenzy" => SkillMeta {
+            category: "Buff",
+            source: "Combat Magic",
+            activation: SkillActivation::Spell,
+            short_desc: "Boosts physical combat damage",
+            description: "Enhances offensive intensity, significantly increasing physical damage output during combat.",
+            scaling_stats: &["MIN.DAM", "MAX.DAM"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 10,
+            tip: "Core PvE grinding buff—pair with Grindstones for rapid kills.",
+        },
+        "haste" => SkillMeta {
+            category: "Buff",
+            source: "Agility Magic",
+            activation: SkillActivation::Spell,
+            short_desc: "Increases attack & movement tempo",
+            description: "Accelerates your combat tempo and agility for its duration.",
+            scaling_stats: &["DEX"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 10,
+            tip: "Great multiplier for fast dual-wielding and proc-based skills.",
+        },
+        "poison blade" => SkillMeta {
+            category: "Combat",
+            source: "Assassins / Magic",
+            activation: SkillActivation::Spell,
+            short_desc: "Coats weapon with venom damage",
+            description: "Enchants your weapon strikes with poison, dealing extra toxic damage over time.",
+            scaling_stats: &["DEX", "INT"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 10,
+            tip: "Applies reliably with fast weapon swings.",
         },
         "shield of faith" | "magic shield" | "mana shield" => SkillMeta {
             category: "Buff",
             source: "Protection Magic",
+            activation: SkillActivation::Spell,
             short_desc: "Absorbs incoming damage with shield",
             description: "Surrounds the caster with a protective barrier that absorbs or mitigates incoming damage.",
+            scaling_stats: &["AC", "MP"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Watch your MP pool if using Mana Shield under heavy fire.",
         },
         "sanctuary" | "invisibility" => SkillMeta {
             category: "Buff",
             source: "Utility Magic",
-            short_desc: "Protection / stealth from monsters",
-            description: "Shields the caster from monster aggression or conceals them from enemies in the area.",
+            activation: SkillActivation::Spell,
+            short_desc: "Halves incoming damage or hides you",
+            description: "Sanctuary halves incoming damage during combat; Invisibility conceals you from monsters in the area.",
+            scaling_stats: &["AC", "HP"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Sanctuary is one of the strongest defensive spells for pushing harder zones.",
+        },
+        "dispel magic" => SkillMeta {
+            category: "Control",
+            source: "Utility Magic",
+            activation: SkillActivation::Spell,
+            short_desc: "Strips active buffs from target",
+            description: "Dispels beneficial magical effects from an opponent, weakening their defenses or damage buffs.",
+            scaling_stats: &["INT", "CHTC"],
+            weapon_req: WeaponReq::Any,
+            typical_max: 10,
+            tip: "Essential in PvP and against heavily buffed boss monsters.",
         },
 
         // --- Familiars, Racial & Utility Abilities ---
         "call familiar" => SkillMeta {
             category: "Utility",
             source: "Universal",
+            activation: SkillActivation::Active,
             short_desc: "Summons your companion pet",
             description: "Summons your active familiar/pet to follow you in the world, assisting in combat or providing passive bonuses.",
+            scaling_stats: &[],
+            weapon_req: WeaponReq::Any,
             typical_max: 1,
+            tip: "Keep your familiar summoned during grinding for its passive bonuses.",
         },
         "dismiss familiar" => SkillMeta {
             category: "Utility",
             source: "Universal",
+            activation: SkillActivation::Active,
             short_desc: "Sends your companion pet away",
             description: "Unsummons your currently active familiar/pet.",
+            scaling_stats: &[],
+            weapon_req: WeaponReq::Any,
             typical_max: 1,
+            tip: "Useful when you want to avoid pet aggro or save pet upkeep.",
         },
         "examine" => SkillMeta {
             category: "Utility",
             source: "Universal",
+            activation: SkillActivation::Active,
             short_desc: "Inspects target stats & details",
             description: "Inspects a monster, player, or object in the room to reveal detailed information about their condition and stats.",
+            scaling_stats: &[],
+            weapon_req: WeaponReq::Any,
             typical_max: 1,
+            tip: "Check unknown mobs before engaging to gauge their level and resistances.",
         },
         "relax" => SkillMeta {
             category: "Utility",
             source: "Universal",
+            activation: SkillActivation::Toggle,
             short_desc: "Rest to regenerate HP & MP faster",
             description: "Puts your character into a resting state, accelerating natural Health (HP) and Mana (MP) regeneration while out of combat.",
+            scaling_stats: &["HP REGEN", "MP REGEN"],
+            weapon_req: WeaponReq::Any,
             typical_max: 1,
+            tip: "Stand up before moving or engaging—resting leaves you vulnerable if ambushed.",
         },
         "shadowdance" => SkillMeta {
             category: "Racial",
             source: "Elf Racial Ability",
+            activation: SkillActivation::Racial,
             short_desc: "2x AC + stacking Backstab chance",
             description: "Active Elf racial ability: doubles your Armor Class (AC) while active. With a Dagger, progressively increases Backstab trigger chance each tick; with a Spear, doubles physical damage against knocked-down targets.",
+            scaling_stats: &["AC", "DEX"],
+            weapon_req: WeaponReq::Dagger,
             typical_max: 1,
+            tip: "Pairs with Trigger: Racial for automatic activation in combat. Huge defensive + burst spike.",
         },
         "trigger: racial" => SkillMeta {
             category: "Racial",
             source: "Racial Passive",
+            activation: SkillActivation::Toggle,
             short_desc: "Toggles automatic racial ability trigger",
             description: "Toggles whether your character's racial combat ability activates automatically during battle.",
+            scaling_stats: &[],
+            weapon_req: WeaponReq::Any,
             typical_max: 1,
+            tip: "Leave enabled for hands-free PvE grinding so your racial fires on cooldown.",
         },
         "teleport" | "portal" | "recall" => SkillMeta {
             category: "Utility",
             source: "Travel Magic",
+            activation: SkillActivation::Spell,
             short_desc: "Fast travel across regions",
             description: "Teleports you to a saved destination, town, or portal point.",
+            scaling_stats: &["MP", "CHTC"],
+            weapon_req: WeaponReq::Any,
             typical_max: 10,
+            tip: "Saves significant travel time when returning to town to sell loot.",
         },
 
         // --- Fallback ---
@@ -283,27 +603,61 @@ pub fn lookup_skill(name: &str) -> SkillMeta {
                 SkillMeta {
                     category: "Utility",
                     source: "Auto-Trigger",
+                    activation: SkillActivation::Toggle,
                     short_desc: "Toggles automatic skill activation",
                     description: "Controls automatic activation of this combat ability during fights.",
+                    scaling_stats: &[],
+                    weapon_req: WeaponReq::Any,
                     typical_max: 1,
+                    tip: "Toggle on for automated PvE combat rotation.",
                 }
             } else if key.contains("mastery") {
                 SkillMeta {
                     category: "Mastery",
                     source: "Weapon / Class Mastery",
+                    activation: SkillActivation::Passive,
                     short_desc: "Increases proficiency & combat bonuses",
                     description: "Passively improves combat performance, accuracy, and damage with this weapon or fighting style.",
+                    scaling_stats: &["CHTH"],
+                    weapon_req: WeaponReq::Any,
                     typical_max: 20,
+                    tip: "Type \\skills in game chat to inspect exact bonus values.",
                 }
             } else {
                 SkillMeta {
                     category: "Skill",
                     source: "Guild / Character",
+                    activation: SkillActivation::Passive,
                     short_desc: "Learned character skill or ability",
                     description: "Learned DarkSwords skill or spell. Higher levels increase its power, trigger chance, or duration.",
+                    scaling_stats: &[],
+                    weapon_req: WeaponReq::Any,
                     typical_max: 20,
+                    tip: "Type \\skills in game chat to view detailed trigger chances.",
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_skills_return_rich_metadata() {
+        let bs = lookup_skill("Backstab");
+        assert_eq!(bs.category, "Combat");
+        assert_eq!(bs.weapon_req, WeaponReq::Dagger);
+        assert_eq!(bs.typical_max, 20);
+        assert!(bs.scaling_stats.contains(&"DEX"));
+
+        let dw = lookup_skill("Dual Weapon");
+        assert_eq!(dw.weapon_req, WeaponReq::DualWield);
+        assert_eq!(dw.typical_max, 40);
+
+        let trig = lookup_skill("Trigger: Custom");
+        assert_eq!(trig.activation, SkillActivation::Toggle);
+        assert_eq!(trig.typical_max, 1);
     }
 }

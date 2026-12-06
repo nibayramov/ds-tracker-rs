@@ -14,9 +14,10 @@ mod paperdoll;
 mod prefs;
 mod tooltip;
 
+pub(crate) use build::{classify_weapon_kind, detect_build};
 pub(crate) use cache::InventoryCache;
 pub(crate) use model::StatKind;
-pub(crate) use prefs::GearRecPrefs;
+pub(crate) use prefs::{GearRecPrefs, WeaponKind};
 pub(crate) use tooltip::TooltipCache;
 
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
@@ -28,7 +29,7 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use build::{detect_build, effective_weights};
+use build::effective_weights;
 use cache::{gear_fingerprint, EvalKey};
 use model::GearSummary;
 use paperdoll::GEAR_PANE_WIDTH;
