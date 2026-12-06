@@ -299,7 +299,7 @@ impl TrackerApp {
     ) {
         let mob = self.world_cache.mobs[mob_idx].clone();
         let selected = self.world_selected_mob.as_deref() == Some(mob.key.as_str());
-        let in_room = live.room_mob_keys.contains(&mob.key);
+        let in_room = live.is_mob_in_room(&mob.name, &mob.regions);
 
         let resp = ui.interact(
             rect,
@@ -487,7 +487,7 @@ impl TrackerApp {
     ) {
         let mob = self.world_cache.mobs[mob_idx].clone();
         let selected = self.world_selected_mob.as_deref() == Some(mob.key.as_str());
-        let in_room = live.room_mob_keys.contains(&mob.key);
+        let in_room = live.is_mob_in_room(&mob.name, &mob.regions);
         let w = (ui.available_width() - 8.0).max(200.0);
 
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, COMPACT_ROW_H), Sense::click());
@@ -597,7 +597,7 @@ impl TrackerApp {
                 return;
             };
 
-            let in_room = live.room_mob_keys.contains(&mob.key);
+            let in_room = live.is_mob_in_room(&mob.name, &mob.regions);
 
             egui::ScrollArea::vertical()
                 .id_salt("world_mob_inspector_scroll")
@@ -709,7 +709,7 @@ impl TrackerApp {
                             if !primary_terr.tiles.is_empty() {
                                 let map_w = (ui.available_width() - 4.0).max(160.0);
                                 let (mr, _) = ui.allocate_exact_size(
-                                    Vec2::new(map_w, 118.0),
+                                    Vec2::new(map_w, 168.0),
                                     Sense::hover(),
                                 );
                                 if let Some((tid, tname)) = draw_territory_map(

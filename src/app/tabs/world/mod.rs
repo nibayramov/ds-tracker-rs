@@ -47,6 +47,19 @@ pub(super) struct LiveWorldCtx {
 }
 
 impl LiveWorldCtx {
+    pub fn is_mob_in_room(&self, mob_name: &str, mob_regions: &[String]) -> bool {
+        let nk = normalize_mob_key(mob_name);
+        if !self.room_mob_keys.contains(&nk) {
+            return false;
+        }
+        if self.current_region.is_empty() || mob_regions.is_empty() {
+            return true;
+        }
+        mob_regions
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(&self.current_region))
+    }
+
     fn from_snap(snap: Option<&GameSnapshot>) -> Self {
         let Some(s) = snap else {
             return Self {

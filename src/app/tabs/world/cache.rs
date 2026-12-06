@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::bestiary::{normalize_mob_key, BestiaryDb, MobTemperament};
+use crate::bestiary::{mob_variant_key, normalize_mob_key, BestiaryDb, MobTemperament};
 use crate::prices::PriceDb;
 use crate::world_db::{MobSighting, TrackedLocation, WorldDb};
 
@@ -175,43 +175,121 @@ impl WorldIndexCache {
         self.encountered_mob_count = 0;
         self.live_drop_count = 0;
 
-        // 1. Collect all unique mob keys across WorldDb (mobs + drops) and BestiaryDb
-        let mut all_keys: HashMap<String, String> = HashMap::new(); // key -> display name
-        for m in bestiary.mobs.values() {
-            let k = normalize_mob_key(&m.name);
-            if !k.is_empty() {
-                all_keys.insert(k, m.name.clone());
-            }
-        }
-        for m in world.mobs.values() {
-            let k = normalize_mob_key(&m.mob_name);
-            if !k.is_empty() {
-                all_keys.entry(k).or_insert_with(|| m.mob_name.clone());
-            }
-        }
-        for d in world.drops.values() {
-            let k = normalize_mob_key(&d.mob_name);
-            if !k.is_empty() {
-                all_keys.entry(k).or_insert_with(|| d.mob_name.clone());
-            }
+        // 1. Seed distinct mob variants from BestiaryDb (handles same-name mobs in different zones/levels)
+        let mut variant_order: Vec<String> = Vec::new();
+        let mut variants_by_name: HashMap<String, Vec<String>> = HashMap::new();
+        let mut display_names: HashMap<String, String> = HashMap::new();
+
+        for (vkey, m) in &bestiary.mobs {
+            variant_order.push(vkey.clone());
+            variants_by_name
+                .entry(normalize_mob_key(&m.name))
+                .or_default()
+                .push(vkey.clone());
+            display_names.insert(vkey.clone(), m.name.clone());
         }
 
-        // Pre-group sightings & world drops by mob_key
-        let mut sights_by_mob: HashMap<String, Vec<MobSighting>> = HashMap::new();
+        // Helper: find the best matching official variant for a live sighting/drop by (name, region, level),
+        // or create a distinct local variant key if no official entry matches.
+        let mut sights_by_vkey: HashMap<String, Vec<MobSighting>> = HashMap::new();
+        let mut world_drops_by_vkey: HashMap<String, Vec<&crate::world_db::DropRecord>> =
+            HashMap::new();
+
+        let match_or_create_vkey = |raw_name: &str,
+                                    region: &str,
+                                    level: i32,
+                                    variant_order: &mut Vec<String>,
+                                    variants_by_name: &mut HashMap<String, Vec<String>>,
+                                    display_names: &mut HashMap<String, String>|
+         -> String {
+            let nk = normalize_mob_key(raw_name);
+            if let Some(cands) = variants_by_name.get(&nk) {
+                // 1. Exact region match
+                if !region.is_empty() {
+                    if let Some(vk) = cands.iter().find(|vk| {
+                        bestiary
+                            .mobs
+                            .get(*vk)
+                            .map(|bm| bm.regions.iter().any(|r| r.eq_ignore_ascii_case(region)))
+                            .unwrap_or(false)
+                    }) {
+                        return vk.clone();
+                    }
+                }
+                // 2. Exact or closest level match if level > 0
+                if level > 0 {
+                    if let Some(vk) = cands
+                        .iter()
+                        .filter_map(|vk| {
+                            bestiary
+                                .mobs
+                                .get(vk)
+                                .filter(|bm| bm.level > 0)
+                                .map(|bm| (vk, (bm.level - level).abs()))
+                        })
+                        .min_by_key(|(_, diff)| *diff)
+                        .filter(|(_, diff)| *diff <= 15)
+                        .map(|(vk, _)| vk)
+                    {
+                        return vk.clone();
+                    }
+                }
+                // 3. Single known variant for this name -> reuse it
+                if cands.len() == 1 {
+                    return cands[0].clone();
+                }
+            }
+
+            // Otherwise create a standalone local variant keyed by (name, 0, region)
+            let local_vk = mob_variant_key(raw_name, 0, region);
+            if !display_names.contains_key(&local_vk) {
+                variant_order.push(local_vk.clone());
+                variants_by_name
+                    .entry(nk)
+                    .or_default()
+                    .push(local_vk.clone());
+                display_names.insert(local_vk.clone(), raw_name.to_string());
+            }
+            local_vk
+        };
+
         for s in world.mobs.values() {
-            let k = normalize_mob_key(&s.mob_name);
-            sights_by_mob.entry(k).or_default().push(s.clone());
+            if normalize_mob_key(&s.mob_name).is_empty() {
+                continue;
+            }
+            let vk = match_or_create_vkey(
+                &s.mob_name,
+                &s.region,
+                s.min_level,
+                &mut variant_order,
+                &mut variants_by_name,
+                &mut display_names,
+            );
+            sights_by_vkey.entry(vk).or_default().push(s.clone());
         }
-        let mut world_drops_by_mob: HashMap<String, Vec<&crate::world_db::DropRecord>> = HashMap::new();
+
         for d in world.drops.values() {
-            let k = normalize_mob_key(&d.mob_name);
-            world_drops_by_mob.entry(k).or_default().push(d);
+            if normalize_mob_key(&d.mob_name).is_empty() {
+                continue;
+            }
+            let vk = match_or_create_vkey(
+                &d.mob_name,
+                &d.region,
+                0,
+                &mut variant_order,
+                &mut variants_by_name,
+                &mut display_names,
+            );
+            world_drops_by_vkey.entry(vk).or_default().push(d);
         }
 
         // 2. Build UnifiedMob list
-        for (key, display_name) in all_keys {
+        for key in variant_order {
+            let Some(display_name) = display_names.get(&key).cloned() else {
+                continue;
+            };
             let official = bestiary.mobs.get(&key);
-            let mut sights = sights_by_mob.remove(&key).unwrap_or_default();
+            let mut sights = sights_by_vkey.remove(&key).unwrap_or_default();
             sights.sort_by(|a, b| {
                 b.seen_count
                     .cmp(&a.seen_count)
@@ -269,7 +347,7 @@ impl WorldIndexCache {
                 .map(|s| s.location_name.clone())
                 .unwrap_or_default();
 
-            if let Some(wdrops) = world_drops_by_mob.get(&key) {
+            if let Some(wdrops) = world_drops_by_vkey.get(&key) {
                 for d in wdrops {
                     push_region(&d.region);
                 }
@@ -279,7 +357,7 @@ impl WorldIndexCache {
 
             // Merge drops: WorldDb (Live / Codex) + Official Bestiary drops
             let mut drop_map: HashMap<i32, UnifiedDrop> = HashMap::new();
-            if let Some(wdrops) = world_drops_by_mob.get(&key) {
+            if let Some(wdrops) = world_drops_by_vkey.get(&key) {
                 for d in wdrops {
                     let (is_artifact, is_enchanted) = detect_item_rarity(&d.item_name);
                     let ps = prices.summary_for_item(d.item_id);
@@ -565,8 +643,12 @@ impl WorldIndexCache {
 
     pub fn get_mob(&self, key: &str) -> Option<&UnifiedMob> {
         self.mob_by_key
-            .get(&normalize_mob_key(key))
+            .get(key)
             .and_then(|&i| self.mobs.get(i))
+            .or_else(|| {
+                let nk = normalize_mob_key(key);
+                self.mobs.iter().find(|m| normalize_mob_key(&m.name) == nk)
+            })
     }
 
     pub fn get_territory(&self, name: &str) -> Option<&UnifiedTerritory> {

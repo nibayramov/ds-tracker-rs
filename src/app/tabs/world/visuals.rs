@@ -99,22 +99,6 @@ pub fn draw_mob_portrait(
         p.add(
             egui::epaint::RectShape::filled(rect, cr, Color32::WHITE).with_texture(tid, uv),
         );
-        // Subtle bottom vignette for depth
-        let vig_h = (rect.height() * 0.22).min(22.0);
-        let vig_rect = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.bottom() - vig_h),
-            rect.right_bottom(),
-        );
-        p.rect_filled(
-            vig_rect,
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: radius,
-                se: radius,
-            },
-            Color32::from_rgba_unmultiplied(0x0B, 0x0D, 0x12, 95),
-        );
     } else {
         let accent = match temperament {
             MobTemperament::Hostile => RED,
@@ -175,8 +159,7 @@ pub fn draw_drop_sprite(
         BORDER_HI
     };
 
-    let fb = monogram(item_name);
-    draw_item_sprite_box(ui, rect, tex, &fb, border_col, 1.2);
+    draw_item_sprite_box(ui, rect, tex, "", border_col, 1.2);
     if is_artifact || is_enchanted {
         draw_rarity_sheen(ui, rect, is_artifact, is_enchanted);
     }
@@ -236,39 +219,30 @@ pub fn draw_territory_map(
         return None;
     }
 
-    let pad = if interactive { 18.0 } else { 7.0 };
+    let pad = if interactive { 16.0 } else { 6.0 };
     let inner = rect.shrink(pad);
-    let span_x = (territory.max_x - territory.min_x).max(1) as f32;
-    let span_y = (territory.max_y - territory.min_y).max(1) as f32;
+    let span_x = (territory.max_x - territory.min_x).max(0) as f32;
+    let span_y = (territory.max_y - territory.min_y).max(0) as f32;
+
+    // Uniform 1:1 square scale centered inside `inner` so the map never squishes or stretches
+    let cell = if span_x == 0.0 && span_y == 0.0 {
+        inner.width().min(inner.height()) * 0.4
+    } else {
+        let sx = if span_x > 0.0 { inner.width() / span_x } else { inner.width() };
+        let sy = if span_y > 0.0 { inner.height() / span_y } else { inner.height() };
+        sx.min(sy)
+    };
+    let map_w = span_x * cell;
+    let map_h = span_y * cell;
+    let origin_x = inner.center().x - map_w * 0.5;
+    let origin_y = inner.center().y - map_h * 0.5;
 
     let to_screen = |x: i32, y: i32| -> Pos2 {
-        let nx = if territory.max_x == territory.min_x {
-            0.5
-        } else {
-            (x - territory.min_x) as f32 / span_x
-        };
-        let ny = if territory.max_y == territory.min_y {
-            0.5
-        } else {
-            (y - territory.min_y) as f32 / span_y
-        };
         Pos2::new(
-            inner.left() + nx * inner.width(),
-            inner.top() + ny * inner.height(),
+            origin_x + (x - territory.min_x) as f32 * cell,
+            origin_y + (y - territory.min_y) as f32 * cell,
         )
     };
-
-    // Subtle grid lines in interactive mode
-    if interactive {
-        let grid_col = Color32::from_rgba_unmultiplied(0x26, 0x2B, 0x3A, 90);
-        for i in 1..4 {
-            let f = i as f32 / 4.0;
-            let gx = inner.left() + inner.width() * f;
-            let gy = inner.top() + inner.height() * f;
-            p.line_segment([Pos2::new(gx, rect.top() + 4.0), Pos2::new(gx, rect.bottom() - 4.0)], Stroke::new(1.0_f32, grid_col));
-            p.line_segment([Pos2::new(rect.left() + 4.0, gy), Pos2::new(rect.right() - 4.0, gy)], Stroke::new(1.0_f32, grid_col));
-        }
-    }
 
     let highlight_tiles: HashSet<i32> = if let Some(mob_name) = highlight_mob_name {
         territory
@@ -281,29 +255,43 @@ pub fn draw_territory_map(
         HashSet::new()
     };
 
-    // Draw subtle neighbor connectors between close tiles
-    if territory.tiles.len() <= 220 {
-        let link_col = Color32::from_rgba_unmultiplied(0x36, 0x3D, 0x52, if interactive { 130 } else { 90 });
+    // Detect native orthogonal grid step (1 for towns/dungeons, 2 for road zones)
+    let mut step = 2i32;
+    'detect: for i in 0..territory.tiles.len() {
+        let a = &territory.tiles[i];
+        for b in territory.tiles.iter().skip(i + 1) {
+            let dx = (a.x - b.x).abs();
+            let dy = (a.y - b.y).abs();
+            if (dx == 1 && dy == 0) || (dy == 1 && dx == 0) {
+                step = 1;
+                break 'detect;
+            }
+        }
+    }
+
+    // Draw clean orthogonal N/S/E/W corridor lines only (zero diagonal spiderwebs)
+    if territory.tiles.len() <= 300 {
+        let link_col = Color32::from_rgba_unmultiplied(0x3E, 0x47, 0x5E, if interactive { 170 } else { 110 });
         for i in 0..territory.tiles.len() {
             let a = &territory.tiles[i];
             let pa = to_screen(a.x, a.y);
             for b in territory.tiles.iter().skip(i + 1) {
                 let dx = (a.x - b.x).abs();
                 let dy = (a.y - b.y).abs();
-                if (dx <= 2 && dy == 0) || (dy <= 2 && dx == 0) || (dx <= 1 && dy <= 1) {
+                if (dx == step && dy == 0) || (dy == step && dx == 0) {
                     let pb = to_screen(b.x, b.y);
-                    p.line_segment([pa, pb], Stroke::new(1.0_f32, link_col));
+                    p.line_segment([pa, pb], Stroke::new(if interactive { 1.5_f32 } else { 1.0_f32 }, link_col));
                 }
             }
         }
     }
 
-    let base_r = if interactive {
-        (inner.width().min(inner.height()) / ((territory.tiles.len() as f32).sqrt().max(3.0) * 3.0))
-            .clamp(3.2, 6.5)
+    let tile_sz = if interactive {
+        (cell * (step as f32) * 0.64).clamp(6.0, 14.0)
     } else {
-        2.0
+        (cell * (step as f32) * 0.62).clamp(2.5, 5.5)
     };
+    let tile_cr = CornerRadius::same(if interactive { 3 } else { 1 });
 
     let resp = if interactive {
         Some(ui.interact(rect, ui.id().with(("territory_map", &territory.name)), Sense::click()))
@@ -314,7 +302,8 @@ pub fn draw_territory_map(
     let mut hovered_idx: Option<usize> = None;
 
     if let Some(hp) = hover_pos {
-        let mut best_dist = (base_r + 8.0).powi(2);
+        let hit_r = (tile_sz * 0.65 + 4.0).powi(2);
+        let mut best_dist = hit_r;
         for (idx, t) in territory.tiles.iter().enumerate() {
             let pos = to_screen(t.x, t.y);
             let d2 = pos.distance_sq(hp);
@@ -342,18 +331,19 @@ pub fn draw_territory_map(
             mix(BORDER_HI, BLUE, 0.45)
         };
 
-        let r = if is_cur || is_hl || is_hov {
-            base_r + 1.5
+        let sz = if is_cur || is_hl || is_hov {
+            tile_sz + 2.0
         } else {
-            base_r
+            tile_sz
         };
+        let tr = Rect::from_center_size(pos, Vec2::splat(sz));
 
         if is_cur || is_hl || is_hov {
-            p.circle_filled(pos, r + 3.0, col.gamma_multiply(0.28));
+            p.rect_filled(tr.expand(2.5), CornerRadius::same(4), col.gamma_multiply(0.28));
         }
-        p.circle_filled(pos, r, col);
+        p.rect_filled(tr, tile_cr, col);
         if is_hov {
-            p.circle_stroke(pos, r + 1.5, Stroke::new(1.2_f32, TEXT));
+            p.rect_stroke(tr.expand(1.0), CornerRadius::same(4), Stroke::new(1.3_f32, TEXT), StrokeKind::Outside);
         }
     }
 

@@ -429,6 +429,7 @@ impl TrackerApp {
         if self.bestiary_sync_running {
             return;
         }
+        self.bestiary_db.clear();
         let (tx, rx) = mpsc::channel();
         self.bestiary_sync_rx = Some(rx);
         self.bestiary_sync_running = true;

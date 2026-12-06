@@ -103,6 +103,17 @@ pub fn normalize_mob_key(name: &str) -> String {
     strip_mob_flags(name).trim().to_lowercase()
 }
 
+/// Unique key for a distinct mob variant (handles same-name mobs in different zones/levels,
+/// e.g. `Citizen` Lv. 10 in New Arkijah Town vs `Citizen` Lv. 290 in Antica Town).
+pub fn mob_variant_key(name: &str, level: i32, region: &str) -> String {
+    format!(
+        "{}|{}|{}",
+        normalize_mob_key(name),
+        level.max(0),
+        region.trim().to_lowercase()
+    )
+}
+
 impl BestiaryDb {
     pub fn load() -> Self {
         let path = exe_dir().join("ds_bestiary.tsv");
@@ -119,9 +130,16 @@ impl BestiaryDb {
         self.mobs.is_empty()
     }
 
+    pub fn clear(&mut self) {
+        self.mobs.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     pub fn get(&self, mob_name: &str) -> Option<&BestiaryMob> {
-        let key = normalize_mob_key(mob_name);
-        self.mobs.get(&key)
+        let nk = normalize_mob_key(mob_name);
+        self.mobs
+            .values()
+            .find(|m| normalize_mob_key(&m.name) == nk)
     }
 
     pub fn merge_batch(&mut self, batch: Vec<BestiaryMob>) -> usize {
@@ -130,14 +148,12 @@ impl BestiaryDb {
             if mob.name.trim().is_empty() {
                 continue;
             }
-            let key = normalize_mob_key(&mob.name);
+            let primary_reg = mob.regions.first().map(|s| s.as_str()).unwrap_or("");
+            let key = mob_variant_key(&mob.name, mob.level, primary_reg);
             match self.mobs.get_mut(&key) {
                 Some(existing) => {
                     if existing.avatar_id <= 0 && mob.avatar_id > 0 {
                         existing.avatar_id = mob.avatar_id;
-                    }
-                    if mob.level > 0 && (existing.level <= 0 || mob.level < existing.level) {
-                        existing.level = mob.level;
                     }
                     if mob.temperament.as_u8() > existing.temperament.as_u8() {
                         existing.temperament = mob.temperament;
@@ -214,7 +230,8 @@ impl BestiaryDb {
                     }
                 }
             }
-            let key = normalize_mob_key(&name);
+            let primary_reg = regions.first().map(|s| s.as_str()).unwrap_or("");
+            let key = mob_variant_key(&name, level, primary_reg);
             self.mobs.insert(
                 key,
                 BestiaryMob {
