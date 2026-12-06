@@ -2,4 +2,4 @@ pub(crate) mod gear;
 mod overview;
 mod prices;
 mod skills;
-mod world;
+pub(crate) mod world;

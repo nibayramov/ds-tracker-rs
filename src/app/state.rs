@@ -73,10 +73,36 @@ pub enum WorldSubTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorldViewMode {
+    Cards,
+    Compact,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MobFilter {
+    All,
+    Encountered,
+    CurrentZone,
+    NearLevel,
+    Aggressive,
+    HasDrops,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DropFilter {
+    All,
+    Live,
+    Official,
+    Craft,
+    Priced,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MobSort {
     Name,
     Level,
     Seen,
+    Drops,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +119,7 @@ pub enum DropSort {
     Mob,
     Region,
     Count,
+    Price,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

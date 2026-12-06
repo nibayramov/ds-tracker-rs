@@ -424,4 +424,117 @@ impl TrackerApp {
             self.notify(EventKind::Success, "Bag markets synced from darkswords.net");
         }
     }
+
+    pub(crate) fn start_bestiary_sync(&mut self) {
+        if self.bestiary_sync_running {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.bestiary_sync_rx = Some(rx);
+        self.bestiary_sync_running = true;
+        self.bestiary_sync_done = 0;
+        self.bestiary_sync_total = 0;
+        crate::bestiary::spawn_full_sync(tx);
+    }
+
+    pub(crate) fn lookup_bestiary_mob(&mut self, mob_name: String) {
+        if self.bestiary_sync_running {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.bestiary_sync_rx = Some(rx);
+        self.bestiary_sync_running = true;
+        self.bestiary_sync_done = 0;
+        self.bestiary_sync_total = 1;
+        crate::bestiary::spawn_single_lookup(mob_name, tx);
+    }
+
+    pub(crate) fn poll_bestiary_sync(&mut self) {
+        let mut finished = false;
+        let mut changed = false;
+        let mut final_msg: Option<(EventKind, String)> = None;
+
+        if let Some(ref rx) = self.bestiary_sync_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(crate::bestiary::BestiarySyncMsg::Page {
+                        done_pages,
+                        total_pages,
+                        mobs,
+                    }) => {
+                        self.bestiary_sync_done = done_pages;
+                        self.bestiary_sync_total = total_pages;
+                        if self.bestiary_db.merge_batch(mobs) > 0 {
+                            changed = true;
+                        }
+                    }
+                    Ok(crate::bestiary::BestiarySyncMsg::SingleResult(mobs)) => {
+                        self.bestiary_sync_done = 1;
+                        self.bestiary_sync_total = 1;
+                        let n = self.bestiary_db.merge_batch(mobs);
+                        if n > 0 {
+                            changed = true;
+                            final_msg = Some((
+                                EventKind::Success,
+                                format!("Updated {n} bestiary entry from darkswords.net"),
+                            ));
+                        } else {
+                            final_msg = Some((
+                                EventKind::Info,
+                                "No matching entry found in official bestiary".into(),
+                            ));
+                        }
+                        finished = true;
+                        break;
+                    }
+                    Ok(crate::bestiary::BestiarySyncMsg::Finished { total_mobs }) => {
+                        finished = true;
+                        final_msg = Some((
+                            EventKind::Success,
+                            format!("Synced {total_mobs} monsters from official DarkSwords Bestiary"),
+                        ));
+                        break;
+                    }
+                    Ok(crate::bestiary::BestiarySyncMsg::Error(e)) => {
+                        finished = true;
+                        final_msg = Some((
+                            EventKind::Warn,
+                            format!("Bestiary sync failed: {e}"),
+                        ));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if changed && (finished || self.bestiary_sync_done % 5 == 0) {
+            self.bestiary_db.save();
+        }
+        if finished {
+            self.bestiary_sync_running = false;
+            self.bestiary_sync_rx = None;
+            if let Some((kind, text)) = final_msg {
+                self.notify(kind, text);
+            }
+        }
+    }
+
+    pub(crate) fn register_live_mob_portraits(&mut self, ctx: &egui::Context) {
+        let (Some(ref reader), Some(ref snap)) = (&self.reader, &self.snapshot) else {
+            return;
+        };
+        for t in &snap.targets {
+            if !t.is_mob || t.label.starts_with("pers ") || t.label.starts_with("Target #") {
+                continue;
+            }
+            reader.with_cached_mob_image(&t.label, |bytes| {
+                self.mob_avatars.register_live_bytes(ctx, &t.label, bytes);
+            });
+        }
+    }
 }

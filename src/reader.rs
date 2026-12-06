@@ -529,6 +529,7 @@ pub struct DarkSwordsReader {
     globals: HashMap<String, u32>,
     gear_cache: RefCell<HashMap<(i32, i32), CachedGearMeta>>,
     gear_image_cache: RefCell<HashMap<i32, Vec<u8>>>,
+    mob_image_cache: RefCell<HashMap<String, Vec<u8>>>,
     last_inv_sig: RefCell<u64>,
 }
 
@@ -556,6 +557,7 @@ impl DarkSwordsReader {
             globals: HashMap::new(),
             gear_cache: RefCell::new(HashMap::new()),
             gear_image_cache: RefCell::new(HashMap::new()),
+            mob_image_cache: RefCell::new(HashMap::new()),
             last_inv_sig: RefCell::new(0),
         };
         reader.discover_globals();
@@ -1380,6 +1382,17 @@ impl DarkSwordsReader {
         cache.get(&item_id).map(|bytes| f(bytes))
     }
 
+    /// Borrow cached raw mob portrait bytes captured directly from DarkSwords.exe `TargetPanel` memory.
+    pub fn with_cached_mob_image<R>(
+        &self,
+        mob_name: &str,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let key = crate::bestiary::normalize_mob_key(mob_name);
+        let cache = self.mob_image_cache.borrow();
+        cache.get(&key).map(|bytes| f(bytes))
+    }
+
     pub fn read_gear(&self) -> Vec<GearItem> {
         let mut raw_slots: Vec<(u8, String, i32, i32, i32)> = Vec::new();
         let Some(&inv_form) = self.globals.get("TInventoryForm") else {
@@ -1645,6 +1658,14 @@ impl DarkSwordsReader {
                                     .filter(|s| !s.is_empty())
                             })
                             .unwrap_or_else(|| format!("Target #{}", idx + 1));
+                        if is_mob && !lbl.starts_with("pers ") && !lbl.starts_with("Target #") {
+                            let key = crate::bestiary::normalize_mob_key(&lbl);
+                            if !key.is_empty() && !self.mob_image_cache.borrow().contains_key(&key) {
+                                if let Some(img_bytes) = self.read_slot_image(p) {
+                                    self.mob_image_cache.borrow_mut().insert(key, img_bytes);
+                                }
+                            }
+                        }
                         targets.push(TargetInfo {
                             index: idx + 1,
                             is_mob,

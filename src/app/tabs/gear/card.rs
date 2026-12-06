@@ -67,7 +67,7 @@ pub(super) fn bonus_modifier_pill(ui: &mut Ui, entry: StatEntry, gear: &[GearIte
 }
 
 /// Shared rounded sprite box with bevel-cropped UVs (used by both Paperdoll slots and Inventory grid).
-pub(super) fn draw_item_sprite_box(
+pub(crate) fn draw_item_sprite_box(
     ui: &mut Ui,
     rect: Rect,
     tex: Option<egui::TextureId>,
@@ -109,7 +109,7 @@ pub(super) fn draw_item_sprite_box(
 
 /// In-game style diagonal corner rarity sheen (top-left + bottom-right alpha-gradient triangles)
 /// painted over the item sprite without obscuring the center.
-pub(super) fn draw_rarity_sheen(ui: &Ui, rect: Rect, is_artifact: bool, is_enchanted: bool) {
+pub(crate) fn draw_rarity_sheen(ui: &Ui, rect: Rect, is_artifact: bool, is_enchanted: bool) {
     let corner_col = if is_artifact {
         Color32::from_rgba_unmultiplied(0x14, 0xE6, 0x8A, 165)
     } else if is_enchanted {

@@ -2,6 +2,7 @@
 
 mod demo;
 mod item_icons;
+mod mob_avatars;
 mod poll;
 mod shell;
 pub mod state;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Margin};
 
+use crate::bestiary::{BestiaryDb, BestiarySyncMsg};
 use crate::prices::PriceDb;
 use crate::reader::{
     click_target, BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, ShopSnapshot,
@@ -79,8 +81,23 @@ pub struct TrackerApp {
     bag_sort: BagSort,
     bag_sort_asc: bool,
     world_db: WorldDb,
+    bestiary_db: BestiaryDb,
+    world_cache: tabs::world::WorldIndexCache,
     world_subtab: WorldSubTab,
+    world_view_mode: WorldViewMode,
+    world_mob_filter: MobFilter,
+    world_drop_filter: DropFilter,
+    world_region_filter: Option<String>,
     world_search: String,
+    world_selected_mob: Option<String>,
+    world_selected_territory: Option<String>,
+    world_selected_drop: Option<(i32, String)>,
+    world_hovered_territory_mob: Option<String>,
+    world_compact_detail: bool,
+    bestiary_sync_running: bool,
+    bestiary_sync_done: usize,
+    bestiary_sync_total: usize,
+    bestiary_sync_rx: Option<Receiver<BestiarySyncMsg>>,
     mob_sort: MobSort,
     mob_sort_asc: bool,
     loc_sort: LocSort,
@@ -119,6 +136,8 @@ pub struct TrackerApp {
     demo: bool,
     /// Async in-game item sprite cache (`flow.darkswords.net/darkswords/items/{id}.gif`).
     item_icons: item_icons::ItemIconCache,
+    /// Async in-game 75×100 mob portrait cache (`flow.darkswords.net/darkswords/avatars/{id}.jpg` + live memory).
+    mob_avatars: mob_avatars::MobAvatarCache,
 }
 
 impl TrackerApp {
@@ -178,8 +197,23 @@ impl TrackerApp {
             bag_sort: BagSort::TotalValue,
             bag_sort_asc: false,
             world_db: WorldDb::load(),
+            bestiary_db: BestiaryDb::load(),
+            world_cache: tabs::world::WorldIndexCache::new(),
             world_subtab: WorldSubTab::Mobs,
+            world_view_mode: WorldViewMode::Cards,
+            world_mob_filter: MobFilter::All,
+            world_drop_filter: DropFilter::All,
+            world_region_filter: None,
             world_search: String::new(),
+            world_selected_mob: None,
+            world_selected_territory: None,
+            world_selected_drop: None,
+            world_hovered_territory_mob: None,
+            world_compact_detail: false,
+            bestiary_sync_running: false,
+            bestiary_sync_done: 0,
+            bestiary_sync_total: 0,
+            bestiary_sync_rx: None,
             mob_sort: MobSort::Level,
             mob_sort_asc: true,
             loc_sort: LocSort::Mobs,
@@ -218,11 +252,15 @@ impl TrackerApp {
             pending: Vec::new(),
             demo,
             item_icons: item_icons::ItemIconCache::new(),
+            mob_avatars: mob_avatars::MobAvatarCache::new(),
         };
         if demo {
             demo::install(&mut app);
         } else {
             app.poll();
+            if app.bestiary_db.is_empty() {
+                app.start_bestiary_sync();
+            }
         }
         app
     }
@@ -272,7 +310,10 @@ impl eframe::App for TrackerApp {
         self.poll_web_search();
         self.poll_bag_market_sync();
         self.poll_shop_map();
+        self.poll_bestiary_sync();
         self.item_icons.poll(ctx);
+        self.mob_avatars.poll(ctx);
+        self.register_live_mob_portraits(ctx);
         ctx.request_repaint_after(Duration::from_millis(self.poll_ms));
 
         self.handle_shortcuts(ctx);

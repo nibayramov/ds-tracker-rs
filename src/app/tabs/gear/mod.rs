@@ -16,6 +16,7 @@ mod tooltip;
 
 pub(crate) use build::{classify_weapon_kind, detect_build};
 pub(crate) use cache::InventoryCache;
+pub(crate) use card::{draw_item_sprite_box, draw_rarity_sheen};
 pub(crate) use model::StatKind;
 pub(crate) use prefs::{GearRecPrefs, WeaponKind};
 pub(crate) use tooltip::TooltipCache;

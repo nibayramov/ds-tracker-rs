@@ -253,6 +253,70 @@ pub fn install(app: &mut TrackerApp) {
     app.last_drop_note = "Drop: Forest Wolf → Wolf Pelt (+1)".into();
     app.notify(super::state::EventKind::Drop, "Drop: Forest Wolf → Wolf Pelt (+1)");
 
+    // Seed Bestiary with real DarkSwords avatar IDs & item IDs for visual demo
+    app.bestiary_db.merge_batch(vec![
+        crate::bestiary::BestiaryMob {
+            name: "Alchemist".into(),
+            avatar_id: 238,
+            level: 17,
+            temperament: crate::bestiary::MobTemperament::Passive,
+            regions: vec!["New Arkijah Town".into()],
+            drops: vec![
+                crate::bestiary::BestiaryDrop {
+                    item_id: 530,
+                    item_name: "Hooligans Chain".into(),
+                    stats_summary: "Armor: 3 · Min level: 15".into(),
+                    npc_price: 460,
+                },
+                crate::bestiary::BestiaryDrop {
+                    item_id: 441,
+                    item_name: "Hooligans Staff".into(),
+                    stats_summary: "Damage: 8/10 · Hit chance: 7 · Min level: 15".into(),
+                    npc_price: 900,
+                },
+            ],
+        },
+        crate::bestiary::BestiaryMob {
+            name: "Angry Beaver".into(),
+            avatar_id: 149,
+            level: 170,
+            temperament: crate::bestiary::MobTemperament::Hostile,
+            regions: vec!["Lake of Sorrow".into()],
+            drops: vec![crate::bestiary::BestiaryDrop {
+                item_id: 209,
+                item_name: "Beaver Skull".into(),
+                stats_summary: "Craft Component".into(),
+                npc_price: 2280,
+            }],
+        },
+        crate::bestiary::BestiaryMob {
+            name: "Alley Cat".into(),
+            avatar_id: 26,
+            level: 1,
+            temperament: crate::bestiary::MobTemperament::Passive,
+            regions: vec!["New Arkijah Town".into()],
+            drops: vec![crate::bestiary::BestiaryDrop {
+                item_id: 98,
+                item_name: "Collar".into(),
+                stats_summary: "Armor: 1".into(),
+                npc_price: 110,
+            }],
+        },
+        crate::bestiary::BestiaryMob {
+            name: "Fierce Dog".into(),
+            avatar_id: 29,
+            level: 5,
+            temperament: crate::bestiary::MobTemperament::Aggressive,
+            regions: vec!["New Arkijah Town".into()],
+            drops: vec![crate::bestiary::BestiaryDrop {
+                item_id: 198,
+                item_name: "Dog Fang".into(),
+                stats_summary: "Craft Component".into(),
+                npc_price: 11880,
+            }],
+        },
+    ]);
+
     if let Ok(v) = std::env::var("DS_TRACKER_DEMO") {
         app.active_tab = match v.to_lowercase().as_str() {
             "gear" => super::state::ActiveTab::Gear,

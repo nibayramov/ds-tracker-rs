@@ -50,6 +50,7 @@ pub struct WorldDb {
     pub mobs: HashMap<(String, i32), MobSighting>, // (mob_name, location_id)
     pub drops: HashMap<(String, i32), DropRecord>, // (mob_name, item_id)
     codex_loaded: bool,
+    pub generation: u64,
 }
 
 fn now_secs() -> u64 {
@@ -97,6 +98,7 @@ impl WorldDb {
             mobs: HashMap::new(),
             drops: HashMap::new(),
             codex_loaded: false,
+            generation: 1,
         };
         db.load_locations();
         db.load_mobs();
@@ -355,6 +357,7 @@ impl WorldDb {
             }
         }
         if changed {
+            self.generation = self.generation.wrapping_add(1);
             self.save_drops();
         }
     }
@@ -392,6 +395,7 @@ impl WorldDb {
                 );
             }
         }
+        self.generation = self.generation.wrapping_add(1);
         self.save_locations();
     }
 
@@ -449,6 +453,7 @@ impl WorldDb {
             }
         }
         if changed {
+            self.generation = self.generation.wrapping_add(1);
             self.save_mobs();
         }
     }
@@ -492,6 +497,7 @@ impl WorldDb {
                 );
             }
         }
+        self.generation = self.generation.wrapping_add(1);
         self.save_drops();
     }
 

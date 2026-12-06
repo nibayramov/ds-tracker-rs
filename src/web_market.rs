@@ -24,7 +24,7 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
         match *b {
@@ -160,9 +160,16 @@ fn http_get_https_bytes(host: &str, path: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-fn http_get_https(host: &str, path: &str) -> Result<String, String> {
+pub(crate) fn http_get_https(host: &str, path: &str) -> Result<String, String> {
     let body = http_get_https_bytes(host, path)?;
     Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn is_supported_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"GIF8")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
 }
 
 /// Download an in-game item sprite from flow.darkswords.net.
@@ -173,11 +180,20 @@ pub fn fetch_item_gif(item_id: i32) -> Result<Vec<u8>, String> {
     }
     let path = format!("/darkswords/items/{item_id}.gif");
     let bytes = http_get_https_bytes("flow.darkswords.net", &path)?;
-    let is_img = bytes.starts_with(b"GIF8")
-        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || bytes.starts_with(&[0x89, b'P', b'N', b'G'])
-        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP");
-    if !is_img {
+    if !is_supported_image(&bytes) {
+        return Err("not a supported image".into());
+    }
+    Ok(bytes)
+}
+
+/// Download an in-game 75×100 monster portrait from flow.darkswords.net.
+pub fn fetch_avatar_image(avatar_id: i32) -> Result<Vec<u8>, String> {
+    if avatar_id <= 0 {
+        return Err("invalid avatar_id".into());
+    }
+    let path = format!("/darkswords/avatars/{avatar_id}.jpg");
+    let bytes = http_get_https_bytes("flow.darkswords.net", &path)?;
+    if !is_supported_image(&bytes) {
         return Err("not a supported image".into());
     }
     Ok(bytes)
