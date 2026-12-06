@@ -200,6 +200,7 @@ pub enum InvFilter {
     All,
     Equipment,
     Upgrades,
+    Sellable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -59,6 +59,7 @@ pub(crate) struct InventoryCache {
     val_key: Option<(u64, u64)>,
     est_sell_value: u64,
     priced_qty: usize,
+    sellable_count: usize,
     has_buy_order: Vec<bool>,
     top_valuable: Vec<TopValuableItem>,
 }
@@ -212,6 +213,7 @@ impl InventoryCache {
                         .verdict
                         .as_ref()
                         .is_some_and(|v| v.status.is_any_upgrade()),
+                    InvFilter::Sellable => self.has_buy_order.get(idx).copied().unwrap_or(false),
                 };
                 if !pass_filter {
                     continue;
@@ -271,6 +273,7 @@ impl InventoryCache {
         let best_buys = price_db.best_buy_map();
         let mut total: u64 = 0;
         let mut priced: usize = 0;
+        let mut sellable_slots: usize = 0;
         self.has_buy_order.clear();
         self.has_buy_order.reserve(items.len());
 
@@ -282,6 +285,7 @@ impl InventoryCache {
                 let val = price.saturating_mul(qty as u64);
                 total = total.saturating_add(val);
                 priced += qty;
+                sellable_slots += 1;
                 self.has_buy_order.push(true);
 
                 agg.entry(item.item_id)
@@ -309,7 +313,14 @@ impl InventoryCache {
         self.top_valuable = top;
         self.est_sell_value = total;
         self.priced_qty = priced;
+        self.sellable_count = sellable_slots;
         self.val_key = Some(key);
+        self.filter_dirty = true;
+    }
+
+    #[inline]
+    pub fn sellable_count(&self) -> usize {
+        self.sellable_count
     }
 
     pub(super) fn top_valuable(&self) -> &[TopValuableItem] {

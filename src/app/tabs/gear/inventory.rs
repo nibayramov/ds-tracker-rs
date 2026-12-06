@@ -48,6 +48,7 @@ impl TrackerApp {
         let total_count = self.inv_cache.total_count();
         let equip_count = self.inv_cache.equip_count();
         let upgrade_count = self.inv_cache.upgrade_count();
+        let sellable_count = self.inv_cache.sellable_count();
 
         // In 2-column or compact mode, show Market Value + Currencies inline above the grid.
         // In 3-column fullscreen mode, these live in the dedicated Right Sidebar.
@@ -114,11 +115,17 @@ impl TrackerApp {
                     InvFilter::Upgrades,
                     format!("{} Upgrades ({upgrade_count})", icons::ARROW_FAT_UP),
                 ),
+                (
+                    InvFilter::Sellable,
+                    format!("{} Sellable ({sellable_count})", icons::COINS),
+                ),
             ];
             for (f, label) in filters {
                 let active = self.inv_filter == f;
                 let col = if f == InvFilter::Upgrades && upgrade_count > 0 {
                     GREEN
+                } else if f == InvFilter::Sellable && sellable_count > 0 {
+                    BUY
                 } else if active {
                     GOLD
                 } else {
