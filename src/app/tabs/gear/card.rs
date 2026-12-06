@@ -106,3 +106,80 @@ pub(super) fn draw_item_sprite_box(
         StrokeKind::Inside,
     );
 }
+
+/// In-game style diagonal corner rarity sheen (top-left + bottom-right alpha-gradient triangles)
+/// painted over the item sprite without obscuring the center.
+pub(super) fn draw_rarity_sheen(ui: &Ui, rect: Rect, is_artifact: bool, is_enchanted: bool) {
+    let corner_col = if is_artifact {
+        Color32::from_rgba_unmultiplied(0x14, 0xE6, 0x8A, 165)
+    } else if is_enchanted {
+        Color32::from_rgba_unmultiplied(0x4C, 0x9A, 0xFF, 115)
+    } else {
+        return;
+    };
+
+    let r = rect.shrink(1.0);
+    let span_x = r.width() * 0.44;
+    let span_y = r.height() * 0.44;
+    let clear = Color32::TRANSPARENT;
+
+    let mut mesh = egui::Mesh::default();
+    let mut push_tri = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: a,
+            uv: egui::epaint::WHITE_UV,
+            color: corner_col,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: b,
+            uv: egui::epaint::WHITE_UV,
+            color: clear,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: c,
+            uv: egui::epaint::WHITE_UV,
+            color: clear,
+        });
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
+    };
+
+    // Top-left corner sheen
+    let tl = r.left_top();
+    push_tri(
+        tl,
+        egui::pos2(tl.x + span_x, tl.y),
+        egui::pos2(tl.x, tl.y + span_y),
+    );
+    // Bottom-right corner sheen
+    let br = r.right_bottom();
+    push_tri(
+        br,
+        egui::pos2(br.x - span_x, br.y),
+        egui::pos2(br.x, br.y - span_y),
+    );
+
+    let p = ui.painter();
+    p.add(egui::Shape::mesh(mesh));
+
+    // Subtle crisp inner highlight ray along each corner diagonal
+    let ray_col = if is_artifact {
+        Color32::from_rgba_unmultiplied(0x78, 0xFF, 0xC8, 120)
+    } else {
+        Color32::from_rgba_unmultiplied(0x98, 0xC8, 0xFF, 90)
+    };
+    p.line_segment(
+        [
+            egui::pos2(tl.x + 2.0, tl.y + span_y * 0.42),
+            egui::pos2(tl.x + span_x * 0.42, tl.y + 2.0),
+        ],
+        Stroke::new(1.2_f32, ray_col),
+    );
+    p.line_segment(
+        [
+            egui::pos2(br.x - 2.0, br.y - span_y * 0.42),
+            egui::pos2(br.x - span_x * 0.42, br.y - 2.0),
+        ],
+        Stroke::new(1.2_f32, ray_col),
+    );
+}

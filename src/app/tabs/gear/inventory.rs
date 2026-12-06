@@ -19,7 +19,7 @@ use crate::ui::widgets::*;
 
 use super::build::UpgradeStatus;
 use super::cache::CachedInvItem;
-use super::card::draw_item_sprite_box;
+use super::card::{draw_item_sprite_box, draw_rarity_sheen};
 use super::model::CANONICAL_SLOTS;
 
 /// Exact in-game inventory column count (5 items per row).
@@ -674,6 +674,7 @@ fn render_inventory_tile(
     };
 
     draw_item_sprite_box(ui, rect, tex, fallback, border_col, border_w);
+    draw_rarity_sheen(ui, rect, item.is_artifact, !item.enchants.is_empty());
 
     let p = ui.painter();
 

@@ -12,7 +12,7 @@ use crate::reader::{GameSnapshot, GearItem};
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::card::{bonus_modifier_pill, draw_item_sprite_box};
+use super::card::{bonus_modifier_pill, draw_item_sprite_box, draw_rarity_sheen};
 use super::model::{
     collect_stat_entries, display_name, durability_pct, fallback_icon, slot_color, GearSummary,
     StatValue, CANONICAL_SLOTS,
@@ -291,6 +291,7 @@ fn render_equipped_tile(
     };
 
     draw_item_sprite_box(ui, rect, tex, fallback, border_col, border_w);
+    draw_rarity_sheen(ui, rect, item.is_artifact, !item.enchants.is_empty());
 
     let p = ui.painter();
 
