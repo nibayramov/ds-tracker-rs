@@ -65,7 +65,7 @@ pub(super) fn fallback_icon(slot_order: u8, slot_name: &str, base_name: &str) ->
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StatKind {
+pub(crate) enum StatKind {
     BaseDamage,
     BonusDamage,
     Strength,
@@ -96,6 +96,25 @@ pub(super) enum StatValue {
     Percent(i32),
 }
 
+impl StatValue {
+    /// Short contribution label for paperdoll badges & breakdown rows (e.g. `+45`, `2%`, `58-90`).
+    pub fn badge_text(self) -> String {
+        match self {
+            Self::Flat(v) if v >= 0 => format!("+{v}"),
+            Self::Flat(v) => v.to_string(),
+            Self::Range(lo, hi) => format!("{lo}-{hi}"),
+            Self::Percent(v) => format!("{v}%"),
+        }
+    }
+
+    pub fn sort_key(self) -> i32 {
+        match self {
+            Self::Flat(v) | Self::Percent(v) => v,
+            Self::Range(lo, hi) => lo + hi,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StatEntry {
     pub kind: StatKind,
@@ -103,6 +122,38 @@ pub(super) struct StatEntry {
 }
 
 impl StatKind {
+    /// Extract this stat's non-zero contribution from an item's `GearStats` in O(1).
+    pub(super) fn extract(self, s: &GearStats) -> Option<StatValue> {
+        match self {
+            Self::BaseDamage => {
+                if s.base_min_dam > 0 || s.base_max_dam > 0 {
+                    Some(StatValue::Range(s.base_min_dam, s.base_max_dam))
+                } else {
+                    None
+                }
+            }
+            Self::BonusDamage => (s.bonus_dam != 0).then_some(StatValue::Flat(s.bonus_dam)),
+            Self::Strength => (s.str_stat != 0).then_some(StatValue::Flat(s.str_stat)),
+            Self::Dexterity => (s.dex != 0).then_some(StatValue::Flat(s.dex)),
+            Self::Constitution => (s.con != 0).then_some(StatValue::Flat(s.con)),
+            Self::Intelligence => (s.int_stat != 0).then_some(StatValue::Flat(s.int_stat)),
+            Self::ChanceToHit => (s.chth != 0).then_some(StatValue::Flat(s.chth)),
+            Self::ArmorClass => (s.ac != 0).then_some(StatValue::Flat(s.ac)),
+            Self::Absorption => (s.abs != 0).then_some(StatValue::Flat(s.abs)),
+            Self::ChanceToCast => (s.chtc != 0).then_some(StatValue::Flat(s.chtc)),
+            Self::MagicDamage => (s.mag_dam != 0).then_some(StatValue::Flat(s.mag_dam)),
+            Self::Health => (s.hp != 0).then_some(StatValue::Flat(s.hp)),
+            Self::Mana => (s.mp != 0).then_some(StatValue::Flat(s.mp)),
+            Self::HpRegen => (s.hp_regen != 0).then_some(StatValue::Flat(s.hp_regen)),
+            Self::MpRegen => (s.mp_regen != 0).then_some(StatValue::Flat(s.mp_regen)),
+            Self::FireResist => (s.fire_res != 0).then_some(StatValue::Flat(s.fire_res)),
+            Self::ColdResist => (s.cold_res != 0).then_some(StatValue::Flat(s.cold_res)),
+            Self::LightningResist => (s.light_res != 0).then_some(StatValue::Flat(s.light_res)),
+            Self::Vampire => (s.vampire != 0).then_some(StatValue::Percent(s.vampire)),
+            Self::Reflection => (s.reflection != 0).then_some(StatValue::Percent(s.reflection)),
+            Self::Soaking => (s.soaking != 0).then_some(StatValue::Percent(s.soaking)),
+        }
+    }
     pub fn color(self) -> Color32 {
         let key = match self {
             Self::BaseDamage | Self::BonusDamage => "dmg",

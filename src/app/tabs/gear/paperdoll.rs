@@ -12,10 +12,10 @@ use crate::reader::{GameSnapshot, GearItem};
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::card::{draw_item_sprite_box, modifier_pill};
+use super::card::{bonus_modifier_pill, draw_item_sprite_box};
 use super::model::{
     collect_stat_entries, display_name, durability_pct, fallback_icon, slot_color, GearSummary,
-    CANONICAL_SLOTS,
+    StatValue, CANONICAL_SLOTS,
 };
 use super::tooltip::TooltipCache;
 
@@ -147,12 +147,21 @@ impl TrackerApp {
                     for extra in &summary.extras {
                         let ctx = ui.ctx().clone();
                         let tex = self.resolve_item_texture(&ctx, extra.item_id);
+                        let (stat_hl, dimmed) = match self.hovered_bonus_stat {
+                            Some(kind) => match kind.extract(&extra.stats) {
+                                Some(val) => (Some((kind.color(), val)), false),
+                                None => (None, true),
+                            },
+                            None => (None, false),
+                        };
                         render_equipped_tile(
                             ui,
                             extra,
                             tex,
                             false,
                             None,
+                            stat_hl,
+                            dimmed,
                             gear_fp,
                             &mut self.tooltip_cache,
                             &mut self.pending,
@@ -164,15 +173,23 @@ impl TrackerApp {
 
         // 3. Total Gear Bonuses docked under the paperdoll
         let total_entries = collect_stat_entries(&summary.totals);
+        let prev_bonus = self.hovered_bonus_stat;
+        let mut next_bonus = None;
         if !total_entries.is_empty() {
             card_titled(ui, "Total Gear Bonuses", |_| {}, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
                     for entry in &total_entries {
-                        modifier_pill(ui, *entry);
+                        if bonus_modifier_pill(ui, *entry, &snap.gear) {
+                            next_bonus = Some(entry.kind);
+                        }
                     }
                 });
             });
+        }
+        self.hovered_bonus_stat = next_bonus;
+        if self.hovered_bonus_stat != prev_bonus {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -191,18 +208,33 @@ impl TrackerApp {
         let clicked = if let Some(item) = item_opt {
             let ctx = ui.ctx().clone();
             let tex = self.resolve_item_texture(&ctx, item.item_id);
+            let (stat_hl, dimmed) = match self.hovered_bonus_stat {
+                Some(kind) => match kind.extract(&item.stats) {
+                    Some(val) => (Some((kind.color(), val)), false),
+                    None => (None, true),
+                },
+                None => (None, false),
+            };
             render_equipped_tile(
                 ui,
                 item,
                 tex,
                 selected,
                 hover_hint,
+                stat_hl,
+                dimmed,
                 gear_fp,
                 &mut self.tooltip_cache,
                 &mut self.pending,
             )
         } else {
-            render_empty_paperdoll_slot(ui, slot_idx, selected, hover_hint)
+            render_empty_paperdoll_slot(
+                ui,
+                slot_idx,
+                selected,
+                hover_hint,
+                self.hovered_bonus_stat.is_some(),
+            )
         };
 
         if clicked {
@@ -216,12 +248,15 @@ impl TrackerApp {
 }
 
 /// Draw an equipped 72×72 paperdoll slot tile. Returns `true` on left-click.
+#[allow(clippy::too_many_arguments)]
 fn render_equipped_tile(
     ui: &mut Ui,
     item: &GearItem,
     tex: Option<egui::TextureId>,
     selected: bool,
     hover_hint: Option<HoveredSlotHint>,
+    stat_highlight: Option<(Color32, StatValue)>,
+    dimmed: bool,
     gear_fp: u64,
     tooltip_cache: &mut TooltipCache,
     actions: &mut Vec<UiAction>,
@@ -230,13 +265,17 @@ fn render_equipped_tile(
         ui.allocate_exact_size(Vec2::new(SLOT_SIZE, SLOT_SIZE), Sense::click());
 
     let sc = slot_color(item.slot_order, &item.slot);
-    let (border_col, border_w) = slot_border_style(
-        selected,
-        hover_hint,
-        resp.hovered(),
-        item.is_artifact,
-        tint(sc, 0.42),
-    );
+    let (border_col, border_w) = if let Some((hl_col, _)) = stat_highlight {
+        (hl_col, 2.2)
+    } else {
+        slot_border_style(
+            selected,
+            hover_hint,
+            resp.hovered(),
+            item.is_artifact,
+            tint(sc, 0.42),
+        )
+    };
 
     let fallback = if tex.is_none() {
         fallback_icon(item.slot_order, &item.slot, &item.base_name)
@@ -248,14 +287,42 @@ fn render_equipped_tile(
 
     let p = ui.painter();
 
-    // Soft cross-highlight wash when hovering a matching inventory item
-    if let Some(hint) = hover_hint {
+    // Soft highlight wash when hovering a matching bonus stat or inventory item
+    if let Some((hl_col, _)) = stat_highlight {
+        let wash = Color32::from_rgba_unmultiplied(hl_col.r(), hl_col.g(), hl_col.b(), 36);
+        p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), wash);
+    } else if let Some(hint) = hover_hint {
         let wash = match hint.kind {
             HoverSlotKind::Upgrade => Color32::from_rgba_unmultiplied(0x5F, 0xD3, 0x8D, 36),
             HoverSlotKind::FutureUpgrade => Color32::from_rgba_unmultiplied(0xF0, 0xA8, 0x58, 32),
             HoverSlotKind::SameSlot => Color32::from_rgba_unmultiplied(0xE8, 0xBE, 0x6A, 24),
         };
         p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), wash);
+    } else if dimmed {
+        p.rect_filled(
+            rect.shrink(1.0),
+            CornerRadius::same(7),
+            Color32::from_black_alpha(125),
+        );
+    }
+
+    // Top-right stat contribution badge when hovering a Total Gear Bonuses pill
+    if let Some((hl_col, val)) = stat_highlight {
+        let txt = val.badge_text();
+        let galley = p.layout_no_wrap(txt, FontId::monospace(9.5), hl_col);
+        let sz = galley.size() + Vec2::new(6.0, 2.0);
+        let badge = Rect::from_min_size(
+            Pos2::new(rect.right() - sz.x - 3.0, rect.top() + 3.0),
+            sz,
+        );
+        p.rect_filled(badge, CornerRadius::same(3), Color32::from_black_alpha(220));
+        p.rect_stroke(
+            badge,
+            CornerRadius::same(3),
+            Stroke::new(0.8_f32, tint(hl_col, 0.70)),
+            StrokeKind::Inside,
+        );
+        p.galley(badge.center() - galley.size() / 2.0, galley, hl_col);
     }
 
     // Bottom-left item level tag
@@ -312,6 +379,7 @@ fn render_empty_paperdoll_slot(
     slot_idx: usize,
     selected: bool,
     hover_hint: Option<HoveredSlotHint>,
+    dimmed: bool,
 ) -> bool {
     let def = &CANONICAL_SLOTS[slot_idx];
     let (rect, resp) =
@@ -335,6 +403,12 @@ fn render_empty_paperdoll_slot(
             HoverSlotKind::SameSlot => Color32::from_rgba_unmultiplied(0xE8, 0xBE, 0x6A, 24),
         };
         p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), wash);
+    } else if dimmed {
+        p.rect_filled(
+            rect.shrink(1.0),
+            CornerRadius::same(7),
+            Color32::from_black_alpha(100),
+        );
     }
 
     p.rect_stroke(

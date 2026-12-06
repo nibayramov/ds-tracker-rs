@@ -13,6 +13,7 @@ mod paperdoll;
 mod tooltip;
 
 pub(crate) use cache::InventoryCache;
+pub(crate) use model::StatKind;
 pub(crate) use tooltip::TooltipCache;
 
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};

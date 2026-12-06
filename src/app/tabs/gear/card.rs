@@ -2,24 +2,68 @@
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Rect, RichText, Stroke, StrokeKind, Ui};
 
+use crate::reader::GearItem;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::model::StatEntry;
+use super::model::{display_name, StatEntry};
 
-pub(super) fn modifier_pill(ui: &mut Ui, entry: StatEntry) {
+pub(super) fn bonus_modifier_pill(ui: &mut Ui, entry: StatEntry, gear: &[GearItem]) -> bool {
     let col = entry.kind.color();
     let txt = entry.pill_text();
     let (title, desc) = entry.kind.tooltip_info();
-    pill(ui, &txt, col).on_hover_ui(|ui| {
-        ui.set_max_width(280.0);
+    let resp = pill(ui, &txt, col);
+    let hovered = resp.hovered();
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(300.0);
         ui.horizontal(|ui| {
             label_nowrap(ui, RichText::new(title).strong().size(13.5).color(col));
         });
         ui.label(small(&txt, TEXT_DIM));
         ui.add_space(3.0);
         ui.label(small(desc, TEXT));
+
+        let mut sources: Vec<(&str, &str, super::model::StatValue)> = gear
+            .iter()
+            .filter_map(|item| {
+                entry
+                    .kind
+                    .extract(&item.stats)
+                    .map(|val| (item.slot.as_str(), display_name(item), val))
+            })
+            .collect();
+        if !sources.is_empty() {
+            sources.sort_by(|a, b| b.2.sort_key().cmp(&a.2.sort_key()));
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+            label_nowrap(
+                ui,
+                RichText::new(format!("SOURCES ({})", sources.len()))
+                    .size(10.0)
+                    .strong()
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(2.0);
+            for (slot, name, val) in sources {
+                ui.horizontal(|ui| {
+                    label_nowrap(ui, small(slot, TEXT_DIM));
+                    label_nowrap(ui, small("·", TEXT_FAINT));
+                    ui.add(
+                        egui::Label::new(small(name, TEXT))
+                            .truncate(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        label_nowrap(
+                            ui,
+                            mono(val.badge_text(), col).size(11.5).strong(),
+                        );
+                    });
+                });
+            }
+        }
     });
+    hovered
 }
 
 /// Shared rounded sprite box with bevel-cropped UVs (used by both Paperdoll slots and Inventory grid).
