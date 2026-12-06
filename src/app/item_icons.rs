@@ -133,6 +133,17 @@ impl ItemIconCache {
         }
     }
 
+    /// Fast-path O(1) lookup for an already-uploaded GPU texture (no allocation, no network).
+    pub fn get_ready(&self, item_id: i32) -> Option<egui::TextureId> {
+        if item_id <= 0 {
+            return None;
+        }
+        match self.entries.get(&item_id) {
+            Some(IconEntry::Ready(handle)) => Some(handle.id()),
+            _ => None,
+        }
+    }
+
     /// Decode & register raw image bytes read directly from DarkSwords.exe memory (zero network).
     pub fn register_bytes(
         &mut self,

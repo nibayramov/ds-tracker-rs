@@ -103,76 +103,30 @@ pub struct GearStats {
     pub soaking: i32,
 }
 
-impl GearStats {
-    pub fn tags(&self) -> Vec<(String, &'static str)> {
-        let mut out = Vec::new();
-        if self.base_min_dam > 0 || self.base_max_dam > 0 {
-            out.push((
-                format!("Damage {}-{}", self.base_min_dam, self.base_max_dam),
-                "dmg",
-            ));
-        }
-        if self.bonus_dam != 0 {
-            out.push((format!("+{} Damage", self.bonus_dam), "dmg"));
-        }
-        if self.str_stat != 0 {
-            out.push((format!("+{} Strength", self.str_stat), "str"));
-        }
-        if self.dex != 0 {
-            out.push((format!("+{} Dexterity", self.dex), "dex"));
-        }
-        if self.con != 0 {
-            out.push((format!("+{} Constitution", self.con), "con"));
-        }
-        if self.int_stat != 0 {
-            out.push((format!("+{} Intelligence", self.int_stat), "int"));
-        }
-        if self.chth != 0 {
-            out.push((format!("+{} Chance to Hit", self.chth), "combat"));
-        }
-        if self.ac != 0 {
-            out.push((format!("+{} Armor Class", self.ac), "combat"));
-        }
-        if self.abs != 0 {
-            out.push((format!("+{} Absorption", self.abs), "combat"));
-        }
-        if self.chtc != 0 {
-            out.push((format!("+{} Chance to Cast", self.chtc), "magic"));
-        }
-        if self.mag_dam != 0 {
-            out.push((format!("+{} Magic Damage", self.mag_dam), "magic"));
-        }
-        if self.hp != 0 {
-            out.push((format!("+{} Health", self.hp), "hp"));
-        }
-        if self.mp != 0 {
-            out.push((format!("+{} Mana", self.mp), "mp"));
-        }
-        if self.hp_regen != 0 {
-            out.push((format!("+{} HP Regen", self.hp_regen), "hp"));
-        }
-        if self.mp_regen != 0 {
-            out.push((format!("+{} MP Regen", self.mp_regen), "mp"));
-        }
-        if self.fire_res != 0 {
-            out.push((format!("Fire Resist +{}", self.fire_res), "fire"));
-        }
-        if self.cold_res != 0 {
-            out.push((format!("Cold Resist +{}", self.cold_res), "cold"));
-        }
-        if self.light_res != 0 {
-            out.push((format!("Lightning Resist +{}", self.light_res), "light"));
-        }
-        if self.vampire != 0 {
-            out.push((format!("Vampire {}%", self.vampire), "special"));
-        }
-        if self.reflection != 0 {
-            out.push((format!("Reflection {}%", self.reflection), "special"));
-        }
-        if self.soaking != 0 {
-            out.push((format!("Soaking {}%", self.soaking), "special"));
-        }
-        out
+impl std::ops::AddAssign<&GearStats> for GearStats {
+    fn add_assign(&mut self, rhs: &GearStats) {
+        self.con += rhs.con;
+        self.str_stat += rhs.str_stat;
+        self.dex += rhs.dex;
+        self.int_stat += rhs.int_stat;
+        self.base_min_dam += rhs.base_min_dam;
+        self.base_max_dam += rhs.base_max_dam;
+        self.bonus_dam += rhs.bonus_dam;
+        self.abs += rhs.abs;
+        self.chth += rhs.chth;
+        self.ac += rhs.ac;
+        self.chtc += rhs.chtc;
+        self.mag_dam += rhs.mag_dam;
+        self.hp += rhs.hp;
+        self.mp += rhs.mp;
+        self.hp_regen += rhs.hp_regen;
+        self.mp_regen += rhs.mp_regen;
+        self.fire_res += rhs.fire_res;
+        self.cold_res += rhs.cold_res;
+        self.light_res += rhs.light_res;
+        self.vampire += rhs.vampire;
+        self.reflection += rhs.reflection;
+        self.soaking += rhs.soaking;
     }
 }
 
@@ -1233,9 +1187,14 @@ impl DarkSwordsReader {
         if valid { Some(bytes) } else { None }
     }
 
-    /// Return cached raw item image bytes captured directly from DarkSwords.exe memory.
-    pub fn get_cached_item_image(&self, item_id: i32) -> Option<Vec<u8>> {
-        self.gear_image_cache.borrow().get(&item_id).cloned()
+    /// Borrow cached raw item image bytes captured directly from DarkSwords.exe memory (zero clone).
+    pub fn with_cached_item_image<R>(
+        &self,
+        item_id: i32,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let cache = self.gear_image_cache.borrow();
+        cache.get(&item_id).map(|bytes| f(bytes))
     }
 
     pub fn read_gear(&self) -> Vec<GearItem> {
