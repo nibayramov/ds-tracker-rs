@@ -125,6 +125,8 @@ impl TrackerApp {
                     Vec2::new(master_w, avail_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
+                        ui.set_max_width(master_w);
+                        ui.set_max_height(avail_h);
                         self.render_territory_master_list(ui, &indices, live, false);
                     },
                 );
@@ -132,6 +134,8 @@ impl TrackerApp {
                     Vec2::new(INSPECTOR_WIDTH, avail_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
+                        ui.set_max_width(INSPECTOR_WIDTH);
+                        ui.set_max_height(avail_h);
                         self.render_territory_inspector(ui, live, false, nav);
                     },
                 );
@@ -151,9 +155,13 @@ impl TrackerApp {
         compact_mode: bool,
     ) {
         let avail_h = ui.available_height().max(220.0);
+        let scroll_h = (avail_h - 30.0).max(160.0);
         card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height((avail_h - 28.0).max(180.0));
+            let pane_w = ui.available_width().max(200.0);
+            ui.set_min_width(pane_w);
+            ui.set_max_width(pane_w);
+            ui.set_min_height(scroll_h);
+            ui.set_max_height(scroll_h);
 
             if indices.is_empty() {
                 if world_empty_state(
@@ -173,6 +181,7 @@ impl TrackerApp {
 
             egui::ScrollArea::vertical()
                 .id_salt("world_territories_master_scroll")
+                .max_height(scroll_h)
                 .auto_shrink([false, false])
                 .show_rows(ui, TERRITORY_ROW_H + 6.0, indices.len(), |ui, row_range| {
                     ui.spacing_mut().item_spacing.y = 6.0;

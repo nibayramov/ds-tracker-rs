@@ -160,6 +160,8 @@ impl TrackerApp {
                     Vec2::new(master_w, avail_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
+                        ui.set_max_width(master_w);
+                        ui.set_max_height(avail_h);
                         self.render_mob_master_pane(ui, &indices, live, false);
                     },
                 );
@@ -169,6 +171,8 @@ impl TrackerApp {
                     Vec2::new(INSPECTOR_WIDTH, avail_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
+                        ui.set_max_width(INSPECTOR_WIDTH);
+                        ui.set_max_height(avail_h);
                         self.render_mob_inspector(ui, live, false, nav);
                     },
                 );
@@ -188,9 +192,13 @@ impl TrackerApp {
         compact_mode: bool,
     ) {
         let avail_h = ui.available_height().max(220.0);
+        let scroll_h = (avail_h - 30.0).max(160.0);
         card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height((avail_h - 28.0).max(180.0));
+            let pane_w = ui.available_width().max(200.0);
+            ui.set_min_width(pane_w);
+            ui.set_max_width(pane_w);
+            ui.set_min_height(scroll_h);
+            ui.set_max_height(scroll_h);
 
             if indices.is_empty() {
                 let has_filter = !self.world_search.is_empty()
@@ -220,42 +228,54 @@ impl TrackerApp {
                 return;
             }
 
-            let pane_w = ui.available_width();
+            let inner_w = (pane_w - 12.0).max(180.0);
             match self.world_view_mode {
                 WorldViewMode::Cards => {
-                    let cols = ((pane_w + CARD_GAP) / 265.0).floor().clamp(1.0, 4.0) as usize;
-                    let card_w = ((pane_w - CARD_GAP * (cols.saturating_sub(1) as f32) - 10.0)
+                    let cols = ((inner_w + CARD_GAP) / 255.0).floor().clamp(1.0, 4.0) as usize;
+                    let card_w = ((inner_w - CARD_GAP * (cols.saturating_sub(1) as f32))
                         / cols as f32)
-                        .max(180.0);
+                        .floor()
+                        .max(170.0);
                     let total_rows = indices.len().div_ceil(cols);
 
                     egui::ScrollArea::vertical()
                         .id_salt("world_bestiary_cards_scroll")
+                        .max_height(scroll_h)
                         .auto_shrink([false, false])
                         .show_rows(ui, CARD_HEIGHT + CARD_GAP, total_rows, |ui, row_range| {
-                            ui.spacing_mut().item_spacing = Vec2::new(CARD_GAP, CARD_GAP);
+                            ui.spacing_mut().item_spacing = Vec2::new(0.0, CARD_GAP);
                             for row_idx in row_range {
-                                ui.horizontal(|ui| {
-                                    for c in 0..cols {
-                                        let pos = row_idx * cols + c;
-                                        let Some(&mob_idx) = indices.get(pos) else {
-                                            break;
-                                        };
-                                        self.render_mob_card(
-                                            ui,
-                                            mob_idx,
-                                            card_w,
-                                            live,
-                                            compact_mode,
-                                        );
-                                    }
-                                });
+                                let (row_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(inner_w, CARD_HEIGHT),
+                                    Sense::hover(),
+                                );
+                                for c in 0..cols {
+                                    let pos = row_idx * cols + c;
+                                    let Some(&mob_idx) = indices.get(pos) else {
+                                        break;
+                                    };
+                                    let card_rect = Rect::from_min_size(
+                                        Pos2::new(
+                                            row_rect.left() + (c as f32) * (card_w + CARD_GAP),
+                                            row_rect.top(),
+                                        ),
+                                        Vec2::new(card_w, CARD_HEIGHT),
+                                    );
+                                    self.render_mob_card(
+                                        ui,
+                                        mob_idx,
+                                        card_rect,
+                                        live,
+                                        compact_mode,
+                                    );
+                                }
                             }
                         });
                 }
                 WorldViewMode::Compact => {
                     egui::ScrollArea::vertical()
                         .id_salt("world_bestiary_list_scroll")
+                        .max_height(scroll_h)
                         .auto_shrink([false, false])
                         .show_rows(ui, COMPACT_ROW_H + 4.0, indices.len(), |ui, row_range| {
                             ui.spacing_mut().item_spacing.y = 4.0;
@@ -273,7 +293,7 @@ impl TrackerApp {
         &mut self,
         ui: &mut Ui,
         mob_idx: usize,
-        card_w: f32,
+        rect: Rect,
         live: &LiveWorldCtx,
         compact_mode: bool,
     ) {
@@ -281,7 +301,11 @@ impl TrackerApp {
         let selected = self.world_selected_mob.as_deref() == Some(mob.key.as_str());
         let in_room = live.room_mob_keys.contains(&mob.key);
 
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::click());
+        let resp = ui.interact(
+            rect,
+            ui.id().with(("mob_card", &mob.key)),
+            Sense::click(),
+        );
         let hovered = resp.hovered();
 
         let fill = if selected {
@@ -326,71 +350,125 @@ impl TrackerApp {
             selected,
         );
 
-        // Right body area
-        let body_rect = Rect::from_min_max(
-            Pos2::new(portrait_rect.right() + 10.0, rect.top() + 8.0),
-            Pos2::new(rect.right() - 10.0, rect.bottom() - 8.0),
-        );
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-            ui.set_clip_rect(body_rect);
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 3.0);
+        // Exact pixel-positioned 3-row card body (zero layout expansion)
+        let left_x = portrait_rect.right() + 10.0;
+        let right_x = rect.right() - 10.0;
+        let body_w = (right_x - left_x).max(40.0);
+        let p = ui.painter();
 
-            // Row 1: Name + Level badge
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(lvl_txt) = format_level_range(mob.min_lvl, mob.max_lvl) {
-                        let col = level_difficulty_color(mob.min_lvl, live.player_level);
-                        label_nowrap(ui, mono(lvl_txt, col).size(11.0).strong());
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        label_trunc(
-                            ui,
-                            RichText::new(&mob.name)
-                                .size(13.0)
-                                .strong()
-                                .color(if selected { GOLD } else { TEXT }),
-                        );
-                    });
-                });
-            });
-
-            // Row 2: Region + Temperament / Live tag
-            ui.horizontal(|ui| {
-                if in_room {
-                    label_nowrap(ui, small("In Room", TEAL).strong());
-                } else if mob.temperament != MobTemperament::Passive {
-                    let tc = temperament_color(mob.temperament);
-                    label_nowrap(ui, small(mob.temperament.label(), tc));
-                }
-                let reg = mob.primary_region();
-                if !reg.is_empty() {
-                    label_trunc(ui, small(reg, TEXT_DIM));
-                }
-            });
-
-            // Row 3: Mini drop item sprites + sighting count
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let max_icons = ((body_rect.width() - 56.0) / 26.0).floor().clamp(1.0, 5.0) as usize;
-                for d in mob.drops.iter().filter(|d| d.item_id > 0).take(max_icons) {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                    let itex = self.item_icons.get_or_request(d.item_id);
-                    draw_drop_sprite(ui, ir, itex, &d.item_name, d.is_artifact, d.is_enchanted, 0);
-                }
-                let extra = mob.drops.len().saturating_sub(max_icons);
-                if extra > 0 {
-                    label_nowrap(ui, small(format!("+{extra}"), TEXT_FAINT));
-                } else if mob.drops.is_empty() {
-                    label_nowrap(ui, small("No drops recorded", TEXT_FAINT));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if mob.total_seen > 0 {
-                        label_nowrap(ui, mono(format!("{}x", mob.total_seen), TEXT_DIM).size(10.5));
-                    }
-                });
-            });
+        // Row 1 (y = top + 10): Mob Name (left) + Level (right)
+        let lvl_galley = format_level_range(mob.min_lvl, mob.max_lvl).map(|lvl_txt| {
+            let col = level_difficulty_color(mob.min_lvl, live.player_level);
+            (
+                p.layout_no_wrap(lvl_txt, egui::FontId::monospace(11.0), col),
+                col,
+            )
         });
+        let lvl_w = lvl_galley
+            .as_ref()
+            .map(|(g, _)| g.size().x + 6.0)
+            .unwrap_or(0.0);
+        let name_col = if selected { GOLD } else { TEXT };
+        let name_max_w = (body_w - lvl_w).max(30.0);
+        let name_galley = p.layout(
+            mob.name.clone(),
+            egui::FontId::proportional(13.0),
+            name_col,
+            f32::INFINITY,
+        );
+        let name_clip = Rect::from_min_max(
+            Pos2::new(left_x, rect.top() + 8.0),
+            Pos2::new(left_x + name_max_w, rect.top() + 28.0),
+        );
+        p.with_clip_rect(name_clip)
+            .galley(Pos2::new(left_x, rect.top() + 10.0), name_galley, name_col);
+        if let Some((lg, col)) = lvl_galley {
+            p.galley(
+                Pos2::new(right_x - lg.size().x, rect.top() + 11.0),
+                lg,
+                col,
+            );
+        }
+
+        // Row 2 (y = top + 31): Temperament / In Room tag + Region name
+        let mut r2_x = left_x;
+        let r2_y = rect.top() + 31.0;
+        if in_room {
+            let g = p.layout_no_wrap("In Room".into(), egui::FontId::proportional(10.5), TEAL);
+            let gw = g.size().x;
+            p.galley(Pos2::new(r2_x, r2_y), g, TEAL);
+            r2_x += gw + 6.0;
+        } else if mob.temperament != MobTemperament::Passive {
+            let tc = temperament_color(mob.temperament);
+            let g = p.layout_no_wrap(
+                mob.temperament.label().into(),
+                egui::FontId::proportional(10.5),
+                tc,
+            );
+            let gw = g.size().x;
+            p.galley(Pos2::new(r2_x, r2_y), g, tc);
+            r2_x += gw + 6.0;
+        }
+        let reg = mob.primary_region();
+        if !reg.is_empty() && r2_x < right_x - 16.0 {
+            let rg = p.layout_no_wrap(reg.into(), egui::FontId::proportional(11.0), TEXT_DIM);
+            let rclip = Rect::from_min_max(
+                Pos2::new(r2_x, r2_y - 1.0),
+                Pos2::new(right_x, r2_y + 17.0),
+            );
+            p.with_clip_rect(rclip)
+                .galley(Pos2::new(r2_x, r2_y), rg, TEXT_DIM);
+        }
+
+        // Row 3 (y = bottom - 34): Real 24×24 drop item sprites + sighting count
+        let r3_y = rect.bottom() - 34.0;
+        let seen_galley = (mob.total_seen > 0).then(|| {
+            p.layout_no_wrap(
+                format!("{}x", mob.total_seen),
+                egui::FontId::monospace(10.5),
+                TEXT_DIM,
+            )
+        });
+        let seen_w = seen_galley
+            .as_ref()
+            .map(|g| g.size().x + 6.0)
+            .unwrap_or(0.0);
+        let sprite_avail_w = (body_w - seen_w).max(24.0);
+        let max_icons = ((sprite_avail_w - 22.0) / 28.0).floor().clamp(1.0, 5.0) as usize;
+
+        let mut sx = left_x;
+        let mut shown = 0usize;
+        for d in mob.drops.iter().filter(|d| d.item_id > 0).take(max_icons) {
+            let ir = Rect::from_min_size(Pos2::new(sx, r3_y), Vec2::splat(24.0));
+            let itex = self.item_icons.get_or_request(d.item_id);
+            draw_drop_sprite(ui, ir, itex, &d.item_name, d.is_artifact, d.is_enchanted, 0);
+            sx += 28.0;
+            shown += 1;
+        }
+        let extra = mob.drops.len().saturating_sub(shown);
+        let p = ui.painter();
+        if extra > 0 {
+            let eg = p.layout_no_wrap(
+                format!("+{extra}"),
+                egui::FontId::proportional(10.5),
+                TEXT_FAINT,
+            );
+            p.galley(Pos2::new(sx, r3_y + 5.0), eg, TEXT_FAINT);
+        } else if shown == 0 {
+            let ng = p.layout_no_wrap(
+                "No drops".into(),
+                egui::FontId::proportional(10.5),
+                TEXT_FAINT,
+            );
+            p.galley(Pos2::new(left_x, r3_y + 5.0), ng, TEXT_FAINT);
+        }
+        if let Some(sg) = seen_galley {
+            p.galley(
+                Pos2::new(right_x - sg.size().x, r3_y + 5.0),
+                sg,
+                TEXT_DIM,
+            );
+        }
 
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.world_selected_mob = Some(mob.key);
