@@ -245,7 +245,31 @@ impl TrackerApp {
             return;
         }
 
-        let total_rows = filtered_len.div_ceil(INV_COLS);
+        let spatial_mode = self.inv_filter == InvFilter::All
+            && self.selected_gear_slot.is_none()
+            && self.inv_search.trim().is_empty();
+
+        let grid_rows: Vec<[Option<usize>; INV_COLS]> = if spatial_mode {
+            build_spatial_grid(&self.inventory_items)
+        } else {
+            let slice = self.inv_cache.sync_filter(
+                self.inv_filter,
+                self.selected_gear_slot,
+                &self.inv_search,
+            );
+            slice
+                .chunks(INV_COLS)
+                .map(|chunk| {
+                    let mut row = [None; INV_COLS];
+                    for (i, &idx) in chunk.iter().enumerate() {
+                        row[i] = Some(idx);
+                    }
+                    row
+                })
+                .collect()
+        };
+
+        let total_rows = grid_rows.len();
 
         // Exact 5-per-row viewport-culled grid matching in-game inventory
         card(ui, |ui| {
@@ -265,30 +289,27 @@ impl TrackerApp {
 
             // Paint only visible rows (+1 overscan row above/below)
             for row_idx in vis_rows.clone() {
-                let start = row_idx * INV_COLS;
-                let end = (start + INV_COLS).min(filtered_len);
-                let mut row_indices = [0usize; INV_COLS];
-                let row_len = end - start;
-                {
-                    let slice = self.inv_cache.sync_filter(
-                        self.inv_filter,
-                        self.selected_gear_slot,
-                        &self.inv_search,
-                    );
-                    row_indices[..row_len].copy_from_slice(&slice[start..end]);
-                }
+                let row_cells = grid_rows[row_idx];
 
                 // Resolve textures for just this visible row (up to 5 items) before borrowing items/cache
                 let mut row_tex = [None; INV_COLS];
                 let ctx = ui.ctx().clone();
-                for (slot_i, &item_idx) in row_indices[..row_len].iter().enumerate() {
-                    let item_id = self.inventory_items[item_idx].item_id;
-                    row_tex[slot_i] = self.resolve_item_texture(&ctx, item_id);
+                for (slot_i, cell) in row_cells.iter().enumerate() {
+                    if let Some(item_idx) = *cell {
+                        let item_id = self.inventory_items[item_idx].item_id;
+                        row_tex[slot_i] = self.resolve_item_texture(&ctx, item_id);
+                    }
                 }
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ROW_GAP;
-                    for (slot_i, &item_idx) in row_indices[..row_len].iter().enumerate() {
+                    for (slot_i, cell) in row_cells.iter().enumerate() {
+                        let Some(item_idx) = *cell else {
+                            if spatial_mode {
+                                render_empty_inventory_tile(ui);
+                            }
+                            continue;
+                        };
                         let item = &self.inventory_items[item_idx];
                         let cached = self.inv_cache.entry(item_idx);
                         let has_buy = self.inv_cache.has_buy_order(item_idx);
@@ -710,6 +731,63 @@ fn currency_accent(name: &str) -> Color32 {
     } else {
         AMBER
     }
+}
+
+/// Build a 5-column spatial grid preserving exact in-game `(grid_x, grid_y)` positions
+/// and leaving `None` for empty inventory slots.
+fn build_spatial_grid(items: &[InventoryItem]) -> Vec<[Option<usize>; INV_COLS]> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let max_x = items.iter().map(|i| i.grid_x).max().unwrap_or(0);
+    let min_y = items.iter().map(|i| i.grid_y).min().unwrap_or(0);
+    let pixel_coords = max_x >= 14;
+
+    let mut rows: Vec<[Option<usize>; INV_COLS]> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let (row, col) = if pixel_coords {
+            let c = ((item.grid_x - 14) as f32 / 81.0).round().clamp(0.0, 4.0) as usize;
+            let r = ((item.grid_y - min_y) as f32 / 81.0).round().max(0.0) as usize;
+            (r, c)
+        } else {
+            (
+                item.grid_y.max(0) as usize,
+                item.grid_x.clamp(0, (INV_COLS - 1) as i32) as usize,
+            )
+        };
+        if row >= rows.len() {
+            rows.resize(row + 1, [None; INV_COLS]);
+        }
+        if rows[row][col].is_none() {
+            rows[row][col] = Some(idx);
+        } else {
+            // Collision fallback: place in first free cell on this row or next row
+            if let Some(free_c) = rows[row].iter().position(|c| c.is_none()) {
+                rows[row][free_c] = Some(idx);
+            } else {
+                let mut next = [None; INV_COLS];
+                next[0] = Some(idx);
+                rows.push(next);
+            }
+        }
+    }
+    rows
+}
+
+fn render_empty_inventory_tile(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(8),
+        Color32::from_rgb(0x11, 0x13, 0x1A),
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x22, 0x2E)),
+        StrokeKind::Inside,
+    );
 }
 
 /// Compute the visible row range `[start..end)` intersecting `[clip_top..clip_bottom]`,
