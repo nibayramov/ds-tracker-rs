@@ -2,6 +2,7 @@
 
 mod app;
 mod bestiary;
+mod db;
 mod prices;
 mod reader;
 mod skills_db;

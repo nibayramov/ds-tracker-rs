@@ -248,9 +248,6 @@ pub(super) fn render_options_drawer(
         }
     });
 
-    if changed {
-        prefs.save();
-    }
     changed
 }
 

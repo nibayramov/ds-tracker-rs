@@ -196,18 +196,20 @@ impl TrackerApp {
             },
         );
         if prefs_changed {
-            self.gear_prefs.save();
+            self.gear_prefs.save(&self.db);
         }
 
         if self.show_gear_options {
-            options_ui::render_options_drawer(
+            if options_ui::render_options_drawer(
                 ui,
                 &mut self.gear_prefs,
                 active_build,
                 &detected,
                 self.inv_cache.now_upgrade_count(),
                 self.inv_cache.future_upgrade_count(),
-            );
+            ) {
+                self.gear_prefs.save(&self.db);
+            }
         }
 
         let avail = ui.available_size();

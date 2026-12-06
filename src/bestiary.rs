@@ -1,16 +1,17 @@
 //! Official DarkSwords Bestiary catalog (`darkswords.net/library/npc`),
-//! persisted locally in `ds_bestiary.tsv` next to `ds_mobs.tsv`.
+//! persisted locally in `ds_tracker.db` (`bestiary_mobs` & `bestiary_drops`).
 //!
 //! Provides real 75×100 monster portrait IDs (`flow.darkswords.net/darkswords/avatars/{id}.jpg`),
 //! official monster levels, temperament (`harakter-0/1/2`), regions, and official drops
 //! with item IDs, stats, and base NPC prices.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use rusqlite::params;
+
+use crate::db::TrackerDb;
 use crate::web_market::{http_get_https, url_encode};
 use crate::world_db::strip_mob_flags;
 
@@ -81,18 +82,12 @@ pub enum BestiarySyncMsg {
 }
 
 pub struct BestiaryDb {
-    path: PathBuf,
-    pub mobs: HashMap<String, BestiaryMob>, // key: normalized lowercase mob name
+    db: TrackerDb,
+    pub mobs: HashMap<String, BestiaryMob>, // key: mob_variant_key
     pub generation: u64,
 }
 
-fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
+#[cfg(test)]
 fn clean_tsv(s: &str) -> String {
     s.replace(['\t', '\r', '\n', '|', ';'], " ")
         .trim()
@@ -115,15 +110,14 @@ pub fn mob_variant_key(name: &str, level: i32, region: &str) -> String {
 }
 
 impl BestiaryDb {
-    pub fn load() -> Self {
-        let path = exe_dir().join("ds_bestiary.tsv");
-        let mut db = Self {
-            path,
+    pub fn load(db: TrackerDb) -> Self {
+        let mut bestiary = Self {
+            db,
             mobs: HashMap::new(),
             generation: 1,
         };
-        db.load_from_disk();
-        db
+        bestiary.load_from_db();
+        bestiary
     }
 
     pub fn is_empty(&self) -> bool {
@@ -182,13 +176,71 @@ impl BestiaryDb {
         added_or_updated
     }
 
-    fn load_from_disk(&mut self) {
-        let Ok(txt) = fs::read_to_string(&self.path) else {
-            return;
-        };
-        self.load_from_tsv_str(&txt);
+    fn load_from_db(&mut self) {
+        self.db.with_conn(|conn| {
+            let Ok(mut mob_stmt) = conn.prepare(
+                "SELECT variant_key, name, avatar_id, level, temperament, regions
+                 FROM bestiary_mobs",
+            ) else {
+                return;
+            };
+            let Ok(mob_rows) = mob_stmt.query_map([], |row| {
+                let variant_key: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let avatar_id: i32 = row.get(2)?;
+                let level: i32 = row.get(3)?;
+                let temp_u8 = row.get::<_, i64>(4)? as u8;
+                let regions_raw: String = row.get(5)?;
+                let regions: Vec<String> = regions_raw
+                    .split('|')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                Ok((
+                    variant_key,
+                    BestiaryMob {
+                        name,
+                        avatar_id,
+                        level,
+                        temperament: MobTemperament::from_u8(temp_u8),
+                        regions,
+                        drops: Vec::new(),
+                    },
+                ))
+            }) else {
+                return;
+            };
+            for (k, m) in mob_rows.flatten() {
+                self.mobs.insert(k, m);
+            }
+
+            if let Ok(mut drop_stmt) = conn.prepare(
+                "SELECT variant_key, item_id, item_name, stats_summary, npc_price
+                 FROM bestiary_drops",
+            ) {
+                if let Ok(drop_rows) = drop_stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        BestiaryDrop {
+                            item_id: row.get(1)?,
+                            item_name: row.get(2)?,
+                            stats_summary: row.get(3)?,
+                            npc_price: row.get::<_, i64>(4)? as u64,
+                        },
+                    ))
+                }) {
+                    for (variant_key, drop) in drop_rows.flatten() {
+                        if let Some(mob) = self.mobs.get_mut(&variant_key) {
+                            mob.drops.push(drop);
+                        }
+                    }
+                }
+            }
+        });
+        self.generation = self.generation.wrapping_add(1);
     }
 
+    #[cfg(test)]
     pub fn load_from_tsv_str(&mut self, txt: &str) {
         for line in txt.lines().skip(1) {
             let c: Vec<&str> = line.split('\t').collect();
@@ -247,6 +299,7 @@ impl BestiaryDb {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    #[cfg(test)]
     pub fn to_tsv_string(&self) -> String {
         let mut lines = Vec::with_capacity(self.mobs.len() + 1);
         lines.push("name\tavatar_id\tlevel\ttemperament\tregions\tdrops".to_string());
@@ -288,7 +341,57 @@ impl BestiaryDb {
     }
 
     pub fn save(&self) {
-        let _ = fs::write(&self.path, self.to_tsv_string());
+        self.db.with_conn(|conn| {
+            let Ok(tx) = conn.transaction() else {
+                return;
+            };
+            if tx.execute("DELETE FROM bestiary_mobs", []).is_err() {
+                return;
+            }
+            {
+                let Ok(mut mob_stmt) = tx.prepare(
+                    "INSERT OR REPLACE INTO bestiary_mobs
+                     (variant_key, name, avatar_id, level, temperament, regions)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                ) else {
+                    return;
+                };
+                let Ok(mut drop_stmt) = tx.prepare(
+                    "INSERT OR REPLACE INTO bestiary_drops
+                     (variant_key, item_id, item_name, stats_summary, npc_price)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                ) else {
+                    return;
+                };
+                for (variant_key, m) in &self.mobs {
+                    let regions = m
+                        .regions
+                        .iter()
+                        .map(|r| r.trim())
+                        .filter(|r| !r.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    let _ = mob_stmt.execute(params![
+                        variant_key,
+                        m.name,
+                        m.avatar_id,
+                        m.level,
+                        m.temperament.as_u8() as i64,
+                        regions,
+                    ]);
+                    for d in &m.drops {
+                        let _ = drop_stmt.execute(params![
+                            variant_key,
+                            d.item_id,
+                            d.item_name,
+                            d.stats_summary,
+                            d.npc_price as i64,
+                        ]);
+                    }
+                }
+            }
+            let _ = tx.commit();
+        });
     }
 }
 
@@ -584,12 +687,38 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_round_trip_preserves_mobs_and_drops() {
+        let handle = TrackerDb::open_in_memory();
+        let mut db = BestiaryDb::load(handle.clone());
+        db.merge_batch(vec![BestiaryMob {
+            name: "Alchemist".into(),
+            avatar_id: 238,
+            level: 17,
+            temperament: MobTemperament::Aggressive,
+            regions: vec!["New Arkijah Town".into()],
+            drops: vec![BestiaryDrop {
+                item_id: 530,
+                item_name: "Hooligans Chain".into(),
+                stats_summary: "Armor: 3 · Min level: 15".into(),
+                npc_price: 460,
+            }],
+        }]);
+        db.save();
+
+        let db2 = BestiaryDb::load(handle);
+        let m = db2.get("Alchemist").expect("Alchemist should round-trip");
+        assert_eq!(m.avatar_id, 238);
+        assert_eq!(m.level, 17);
+        assert_eq!(m.temperament, MobTemperament::Aggressive);
+        assert_eq!(m.regions, vec!["New Arkijah Town"]);
+        assert_eq!(m.drops.len(), 1);
+        assert_eq!(m.drops[0].item_id, 530);
+        assert_eq!(m.drops[0].npc_price, 460);
+    }
+
+    #[test]
     fn tsv_round_trip_preserves_mobs_and_drops() {
-        let mut db = BestiaryDb {
-            path: PathBuf::from("test_bestiary.tsv"),
-            mobs: HashMap::new(),
-            generation: 0,
-        };
+        let mut db = BestiaryDb::load(TrackerDb::open_in_memory());
         db.merge_batch(vec![BestiaryMob {
             name: "Alchemist".into(),
             avatar_id: 238,
@@ -605,11 +734,7 @@ mod tests {
         }]);
 
         let tsv = db.to_tsv_string();
-        let mut db2 = BestiaryDb {
-            path: PathBuf::from("test_bestiary.tsv"),
-            mobs: HashMap::new(),
-            generation: 0,
-        };
+        let mut db2 = BestiaryDb::load(TrackerDb::open_in_memory());
         db2.load_from_tsv_str(&tsv);
 
         let m = db2.get("Alchemist").expect("Alchemist should round-trip");

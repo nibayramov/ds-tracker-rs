@@ -1,1 +1,15 @@
 /target
+
+# Tracker SQLite database & journal files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Legacy tracker data & caches
+ds_*.tsv
+ds_gear_prefs.cfg
+item_icons/
+mob_avatars/

@@ -595,7 +595,7 @@ impl TrackerApp {
             }
         });
         if quick_changed {
-            self.gear_prefs.save();
+            self.gear_prefs.save(&self.db);
         }
 
         // 4. Top Valuable Loot Card (sorted by total buy-order value)

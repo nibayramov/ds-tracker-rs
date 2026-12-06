@@ -1,10 +1,8 @@
 //! Customizable gear recommendation rules, per-stat priorities, content focus,
-//! and zero-dependency persistence (`ds_gear_prefs.cfg` next to the executable).
-
-use std::fs;
-use std::path::PathBuf;
+//! and SQLite persistence (`settings` table in `ds_tracker.db`).
 
 use crate::app::state::BuildArchetype;
+use crate::db::TrackerDb;
 
 use super::model::StatKind;
 
@@ -411,24 +409,15 @@ impl Default for GearRecPrefs {
 }
 
 impl GearRecPrefs {
-    pub fn config_path() -> PathBuf {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("ds_gear_prefs.cfg")))
-            .unwrap_or_else(|| PathBuf::from("ds_gear_prefs.cfg"))
-    }
-
-    pub fn load() -> Self {
-        let path = Self::config_path();
-        let Ok(text) = fs::read_to_string(&path) else {
+    pub fn load(db: &TrackerDb) -> Self {
+        let Some(text) = db.get_setting("gear_prefs") else {
             return Self::default();
         };
         Self::deserialize(&text)
     }
 
-    pub fn save(&self) {
-        let path = Self::config_path();
-        let _ = fs::write(path, self.serialize());
+    pub fn save(&self, db: &TrackerDb) {
+        db.set_setting("gear_prefs", &self.serialize());
     }
 
     pub fn reset_to_defaults(&mut self) {

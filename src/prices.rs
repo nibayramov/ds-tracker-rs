@@ -1,8 +1,9 @@
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::params;
+
+use crate::db::TrackerDb;
 use crate::reader::ShopSnapshot;
 
 #[derive(Clone, Debug)]
@@ -84,7 +85,7 @@ pub struct ItemMarketInfo {
 }
 
 pub struct PriceDb {
-    path: PathBuf,
+    db: TrackerDb,
     entries: HashMap<(String, i32, String), PriceEntry>,
     market_index: HashMap<i32, ItemMarketInfo>,
     revision: u64,
@@ -95,10 +96,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn sanitize_tsv(s: &str) -> String {
-    s.replace(['\t', '\r', '\n'], " ").trim().to_string()
 }
 
 pub fn format_ago(ts: u64) -> String {
@@ -131,103 +128,92 @@ fn entry_key(shop_name: &str, item_id: i32, side: &str) -> (String, i32, String)
 }
 
 impl PriceDb {
-    pub fn load() -> Self {
-        let path = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("ds_prices.tsv")))
-            .unwrap_or_else(|| PathBuf::from("ds_prices.tsv"));
-
-        let mut db = Self {
-            path,
+    pub fn load(db: TrackerDb) -> Self {
+        let mut price_db = Self {
+            db,
             entries: HashMap::new(),
             market_index: HashMap::new(),
             revision: 0,
         };
 
-        if let Ok(content) = fs::read_to_string(&db.path) {
-            for line in content.lines().skip(1) {
-                let cols: Vec<&str> = line.split('\t').collect();
-                if cols.len() < 10 {
-                    continue;
-                }
-                let Ok(timestamp_secs) = cols[0].parse::<u64>() else {
-                    continue;
-                };
-                let shop_id = cols[1].to_string();
-                let shop_name = cols[2].to_string();
-                let location = cols[3].to_string();
-                let Ok(item_id) = cols[4].parse::<i32>() else {
-                    continue;
-                };
-                let item_name = cols[5].to_string();
-                let level = cols[6].parse::<i32>().unwrap_or(0);
-                let Ok(price) = cols[7].parse::<u64>() else {
-                    continue;
-                };
-                let qty = cols[8].parse::<i32>().unwrap_or(1);
-                let side = norm_side(cols[9]);
-                let location_id = cols.get(10).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+        price_db.db.with_conn(|conn| {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT timestamp_secs, shop_id, shop_name, location, location_id,
+                        item_id, item_name, level, price, qty, side
+                 FROM prices",
+            ) else {
+                return;
+            };
+            let Ok(rows) = stmt.query_map([], |row| {
+                Ok(PriceEntry {
+                    timestamp_secs: row.get::<_, i64>(0)? as u64,
+                    shop_id: row.get(1)?,
+                    shop_name: row.get(2)?,
+                    location: row.get(3)?,
+                    location_id: row.get(4)?,
+                    item_id: row.get(5)?,
+                    item_name: row.get(6)?,
+                    level: row.get(7)?,
+                    price: row.get::<_, i64>(8)? as u64,
+                    qty: row.get(9)?,
+                    side: norm_side(&row.get::<_, String>(10)?),
+                })
+            }) else {
+                return;
+            };
 
-                let key = entry_key(&shop_name, item_id, &side);
-                let replace = match db.entries.get(&key) {
-                    Some(prev) => timestamp_secs >= prev.timestamp_secs,
+            for entry in rows.flatten() {
+                let key = entry_key(&entry.shop_name, entry.item_id, &entry.side);
+                let replace = match price_db.entries.get(&key) {
+                    Some(prev) => entry.timestamp_secs >= prev.timestamp_secs,
                     None => true,
                 };
                 if replace {
-                    db.entries.insert(
-                        key,
-                        PriceEntry {
-                            timestamp_secs,
-                            shop_id,
-                            shop_name,
-                            location,
-                            location_id,
-                            item_id,
-                            item_name,
-                            level,
-                            price,
-                            qty,
-                            side,
-                        },
-                    );
+                    price_db.entries.insert(key, entry);
                 }
             }
-        }
+        });
 
-        db.rebuild_market_index();
-        db
+        price_db.rebuild_market_index();
+        price_db
     }
 
     pub fn save(&self) {
-        let mut lines = Vec::with_capacity(self.entries.len() + 1);
-        lines.push(
-            "timestamp\tshop_id\tshop_name\tlocation\titem_id\titem_name\tlevel\tprice\tqty\tside\tlocation_id"
-                .to_string(),
-        );
-        let mut sorted: Vec<&PriceEntry> = self.entries.values().collect();
-        sorted.sort_by(|a, b| {
-            a.item_name
-                .cmp(&b.item_name)
-                .then_with(|| a.price.cmp(&b.price))
-                .then_with(|| a.shop_id.cmp(&b.shop_id))
+        self.db.with_conn(|conn| {
+            let Ok(tx) = conn.transaction() else {
+                return;
+            };
+            if tx.execute("DELETE FROM prices", []).is_err() {
+                return;
+            }
+            {
+                let Ok(mut stmt) = tx.prepare(
+                    "INSERT OR REPLACE INTO prices
+                     (shop_key, item_id, side, timestamp_secs, shop_id, shop_name, location,
+                      location_id, item_name, level, price, qty)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                ) else {
+                    return;
+                };
+                for ((shop_key, _, _), e) in &self.entries {
+                    let _ = stmt.execute(params![
+                        shop_key,
+                        e.item_id,
+                        e.side,
+                        e.timestamp_secs as i64,
+                        e.shop_id,
+                        e.shop_name,
+                        e.location,
+                        e.location_id,
+                        e.item_name,
+                        e.level,
+                        e.price as i64,
+                        e.qty,
+                    ]);
+                }
+            }
+            let _ = tx.commit();
         });
-        for e in sorted {
-            lines.push(format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                e.timestamp_secs,
-                sanitize_tsv(&e.shop_id),
-                sanitize_tsv(&e.shop_name),
-                sanitize_tsv(&e.location),
-                e.item_id,
-                sanitize_tsv(&e.item_name),
-                e.level,
-                e.price,
-                e.qty,
-                sanitize_tsv(&e.side),
-                e.location_id,
-            ));
-        }
-        let _ = fs::write(&self.path, lines.join("\n"));
     }
 
     pub fn ingest_shop(
@@ -555,7 +541,9 @@ impl PriceDb {
         self.entries.clear();
         self.market_index.clear();
         self.revision = self.revision.wrapping_add(1);
-        self.save();
+        self.db.with_conn(|conn| {
+            let _ = conn.execute("DELETE FROM prices", []);
+        });
     }
 
     /// Remove all recorded Sell and Buy listings for a single item.
@@ -567,7 +555,9 @@ impl PriceDb {
         }
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_market_index();
-        self.save();
+        self.db.with_conn(|conn| {
+            let _ = conn.execute("DELETE FROM prices WHERE item_id = ?1", params![item_id]);
+        });
         true
     }
 
@@ -707,7 +697,7 @@ impl PriceDb {
     }
 
     pub fn path_display(&self) -> String {
-        self.path.to_string_lossy().into_owned()
+        self.db.path().to_string_lossy().into_owned()
     }
 
     pub fn summaries(&self) -> Vec<ItemPriceSummary> {
@@ -776,12 +766,7 @@ mod tests {
 
     #[test]
     fn market_index_stays_in_sync() {
-        let mut db = PriceDb {
-            path: PathBuf::from("nonexistent_test_prices.tsv"),
-            entries: HashMap::new(),
-            market_index: HashMap::new(),
-            revision: 0,
-        };
+        let mut db = PriceDb::load(TrackerDb::open_in_memory());
         assert!(db.market_info_for_item(42).is_none());
 
         db.ingest_web_listing(42, "Ring", "Shop A", "Ark", 10, 500, 1, "Buy");
@@ -803,12 +788,7 @@ mod tests {
 
     #[test]
     fn market_summaries_separates_sides_and_dedupes_shops() {
-        let mut db = PriceDb {
-            path: PathBuf::from("nonexistent_test_prices_2.tsv"),
-            entries: HashMap::new(),
-            market_index: HashMap::new(),
-            revision: 0,
-        };
+        let mut db = PriceDb::load(TrackerDb::open_in_memory());
         // Same shop posts both Sell and Buy
         db.ingest_web_listing(101, "Dog Fang", "Shop A", "Ark", 10, 100, 5, "Sell");
         db.ingest_web_listing(101, "Dog Fang", "Shop A", "Ark", 10, 80, 10, "Buy");
@@ -827,22 +807,18 @@ mod tests {
 
     #[test]
     fn remove_item_prunes_all_sides() {
-        let mut db = PriceDb {
-            path: PathBuf::from("nonexistent_test_prices_3.tsv"),
-            entries: HashMap::new(),
-            market_index: HashMap::new(),
-            revision: 0,
-        };
+        let handle = TrackerDb::open_in_memory();
+        let mut db = PriceDb::load(handle.clone());
         db.ingest_web_listing(77, "Wolf Pelt", "Shop A", "Ark", 10, 50, 3, "Sell");
         db.ingest_web_listing(77, "Wolf Pelt", "Shop B", "Ark", 20, 40, 3, "Buy");
+        db.save();
         let rev_before = db.revision();
-        // Avoid writing to disk in test by checking state directly
-        assert!(db.entries.values().any(|e| e.item_id == 77));
-        db.entries.retain(|_, e| e.item_id != 77);
-        db.revision = db.revision.wrapping_add(1);
-        db.rebuild_market_index();
+        assert!(db.remove_item(77));
         assert!(db.item_market_summary(77).is_none());
         assert!(db.market_info_for_item(77).is_none());
         assert!(db.revision() > rev_before);
+
+        let reloaded = PriceDb::load(handle);
+        assert!(reloaded.item_market_summary(77).is_none());
     }
 }

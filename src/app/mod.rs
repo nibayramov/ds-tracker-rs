@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Margin};
 
 use crate::bestiary::{BestiaryDb, BestiarySyncMsg};
+use crate::db::TrackerDb;
 use crate::prices::PriceDb;
 use crate::reader::{
     click_target, BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, ShopSnapshot,
@@ -29,6 +30,7 @@ use state::*;
 pub const WIDE_BREAKPOINT: f32 = 720.0;
 
 pub struct TrackerApp {
+    db: TrackerDb,
     reader: Option<DarkSwordsReader>,
     snapshot: Option<GameSnapshot>,
     status: String,
@@ -147,7 +149,19 @@ pub struct TrackerApp {
 impl TrackerApp {
     pub fn new() -> Self {
         let demo = std::env::var_os("DS_TRACKER_DEMO").is_some();
+        let db = if demo {
+            TrackerDb::open_in_memory()
+        } else {
+            TrackerDb::open_default()
+        };
+        let gear_prefs = tabs::gear::GearRecPrefs::load(&db);
+        let price_db = PriceDb::load(db.clone());
+        let world_db = WorldDb::load(db.clone());
+        let bestiary_db = BestiaryDb::load(db.clone());
+        let item_icons = item_icons::ItemIconCache::new(db.clone());
+        let mob_avatars = mob_avatars::MobAvatarCache::new(db.clone());
         let mut app = Self {
+            db,
             reader: None,
             snapshot: None,
             status: "Searching for DarkSwords.exe...".into(),
@@ -168,7 +182,7 @@ impl TrackerApp {
             numpad_enabled: true,
             selected_target: 0,
             num_was_down: [false; 10],
-            price_db: PriceDb::load(),
+            price_db,
             current_shop: None,
             bag_items: Vec::new(),
             inventory_items: Vec::new(),
@@ -179,7 +193,7 @@ impl TrackerApp {
             selected_gear_slot: None,
             hovered_inv_target: None,
             hovered_bonus_stat: None,
-            gear_prefs: tabs::gear::GearRecPrefs::load(),
+            gear_prefs,
             show_gear_options: false,
             inv_filter: InvFilter::All,
             inv_search: String::new(),
@@ -199,8 +213,8 @@ impl TrackerApp {
             shop_sort_asc: true,
             bag_sort: BagSort::TotalValue,
             bag_sort_asc: false,
-            world_db: WorldDb::load(),
-            bestiary_db: BestiaryDb::load(),
+            world_db,
+            bestiary_db,
             world_cache: tabs::world::WorldIndexCache::new(),
             world_subtab: WorldSubTab::Mobs,
             world_view_mode: WorldViewMode::Cards,
@@ -258,8 +272,8 @@ impl TrackerApp {
             confirm_clear_db: false,
             pending: Vec::new(),
             demo,
-            item_icons: item_icons::ItemIconCache::new(),
-            mob_avatars: mob_avatars::MobAvatarCache::new(),
+            item_icons,
+            mob_avatars,
         };
         if demo {
             demo::install(&mut app);

@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::params;
+
+use crate::db::TrackerDb;
 use crate::reader::{KnownDrop, LocationInfo, TargetInfo};
 
 #[derive(Clone, Debug)]
@@ -43,9 +44,7 @@ pub struct DropRecord {
 }
 
 pub struct WorldDb {
-    loc_path: PathBuf,
-    mob_path: PathBuf,
-    drop_path: PathBuf,
+    db: TrackerDb,
     pub locations: HashMap<i32, TrackedLocation>,
     pub mobs: HashMap<(String, i32), MobSighting>, // (mob_name, location_id)
     pub drops: HashMap<(String, i32), DropRecord>, // (mob_name, item_id)
@@ -58,10 +57,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn clean(s: &str) -> String {
-    s.replace(['\t', '\r', '\n'], " ").trim().to_string()
 }
 
 pub fn strip_mob_flags(name: &str) -> String {
@@ -80,242 +75,197 @@ pub fn strip_mob_flags(name: &str) -> String {
     s.to_string()
 }
 
-fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
 impl WorldDb {
-    pub fn load() -> Self {
-        let dir = exe_dir();
-        let mut db = Self {
-            loc_path: dir.join("ds_locations.tsv"),
-            mob_path: dir.join("ds_mobs.tsv"),
-            drop_path: dir.join("ds_drops.tsv"),
+    pub fn load(db: TrackerDb) -> Self {
+        let mut world = Self {
+            db,
             locations: HashMap::new(),
             mobs: HashMap::new(),
             drops: HashMap::new(),
             codex_loaded: false,
             generation: 1,
         };
-        db.load_locations();
-        db.load_mobs();
-        db.load_drops();
-        db
+        world.load_all();
+        world
     }
 
-    fn load_locations(&mut self) {
-        let Ok(txt) = fs::read_to_string(&self.loc_path) else {
-            return;
-        };
-        for line in txt.lines().skip(1) {
-            let c: Vec<&str> = line.split('\t').collect();
-            if c.len() < 9 {
-                continue;
+    fn load_all(&mut self) {
+        self.db.with_conn(|conn| {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT location_id, location_name, x, y, region, kingdom, world, visits, last_seen
+                 FROM locations",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok(TrackedLocation {
+                        location_id: row.get(0)?,
+                        location_name: row.get(1)?,
+                        x: row.get(2)?,
+                        y: row.get(3)?,
+                        region: row.get(4)?,
+                        kingdom: row.get(5)?,
+                        world: row.get(6)?,
+                        visits: row.get::<_, i64>(7)? as u32,
+                        last_seen: row.get::<_, i64>(8)? as u64,
+                    })
+                }) {
+                    for loc in rows.flatten() {
+                        self.locations.insert(loc.location_id, loc);
+                    }
+                }
             }
-            let Ok(location_id) = c[0].parse::<i32>() else {
-                continue;
-            };
-            self.locations.insert(
-                location_id,
-                TrackedLocation {
-                    location_id,
-                    location_name: c[1].to_string(),
-                    x: c[2].parse().unwrap_or(0),
-                    y: c[3].parse().unwrap_or(0),
-                    region: c[4].to_string(),
-                    kingdom: c[5].to_string(),
-                    world: c[6].to_string(),
-                    visits: c[7].parse().unwrap_or(1),
-                    last_seen: c[8].parse().unwrap_or(0),
-                },
+
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT mob_name, location_id, location_name, region, seen_count, last_seen, min_level, max_level
+                 FROM mobs",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok(MobSighting {
+                        mob_name: row.get(0)?,
+                        location_id: row.get(1)?,
+                        location_name: row.get(2)?,
+                        region: row.get(3)?,
+                        seen_count: row.get::<_, i64>(4)? as u32,
+                        last_seen: row.get::<_, i64>(5)? as u64,
+                        min_level: row.get(6)?,
+                        max_level: row.get(7)?,
+                    })
+                }) {
+                    for m in rows.flatten() {
+                        self.mobs.insert((m.mob_name.clone(), m.location_id), m);
+                    }
+                }
+            }
+
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT mob_name, item_id, item_name, region, craft_use, count, source, last_seen
+                 FROM drops",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok(DropRecord {
+                        mob_name: row.get(0)?,
+                        item_id: row.get(1)?,
+                        item_name: row.get(2)?,
+                        region: row.get(3)?,
+                        craft_use: row.get(4)?,
+                        count: row.get::<_, i64>(5)? as u32,
+                        source: row.get(6)?,
+                        last_seen: row.get::<_, i64>(7)? as u64,
+                    })
+                }) {
+                    for d in rows.flatten() {
+                        self.drops.insert((d.mob_name.clone(), d.item_id), d);
+                    }
+                }
+            }
+        });
+    }
+
+    fn upsert_location(&self, l: &TrackedLocation) {
+        self.db.with_conn(|conn| {
+            let _ = conn.execute(
+                "INSERT INTO locations
+                 (location_id, location_name, x, y, region, kingdom, world, visits, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(location_id) DO UPDATE SET
+                    location_name = excluded.location_name,
+                    x = excluded.x,
+                    y = excluded.y,
+                    region = excluded.region,
+                    kingdom = excluded.kingdom,
+                    world = excluded.world,
+                    visits = excluded.visits,
+                    last_seen = excluded.last_seen",
+                params![
+                    l.location_id,
+                    l.location_name,
+                    l.x,
+                    l.y,
+                    l.region,
+                    l.kingdom,
+                    l.world,
+                    l.visits as i64,
+                    l.last_seen as i64,
+                ],
             );
-        }
+        });
     }
 
-    fn load_mobs(&mut self) {
-        let Ok(txt) = fs::read_to_string(&self.mob_path) else {
-            return;
-        };
-        let mut migrated = false;
-        for line in txt.lines().skip(1) {
-            let c: Vec<&str> = line.split('\t').collect();
-            if c.len() < 6 {
-                continue;
-            }
-            let raw_name = c[0];
-            let mob_name = strip_mob_flags(raw_name);
-            if mob_name != raw_name {
-                migrated = true;
-            }
-            let Ok(location_id) = c[1].parse::<i32>() else {
-                continue;
+    fn upsert_mobs(&self, keys: &[(String, i32)]) {
+        self.db.with_conn(|conn| {
+            let Ok(tx) = conn.transaction() else {
+                return;
             };
-            let seen_count: u32 = c[4].parse().unwrap_or(1);
-            let last_seen: u64 = c[5].parse().unwrap_or(0);
-            let min_level: i32 = c.get(6).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let max_level: i32 = c.get(7).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let key = (mob_name.clone(), location_id);
-            match self.mobs.get_mut(&key) {
-                Some(existing) => {
-                    existing.seen_count = existing.seen_count.saturating_add(seen_count);
-                    existing.last_seen = existing.last_seen.max(last_seen);
-                    if min_level > 0 && (existing.min_level == 0 || min_level < existing.min_level) {
-                        existing.min_level = min_level;
+            {
+                let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO mobs
+                     (mob_name, location_id, location_name, region, seen_count, last_seen, min_level, max_level)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(mob_name, location_id) DO UPDATE SET
+                        location_name = excluded.location_name,
+                        region = excluded.region,
+                        seen_count = excluded.seen_count,
+                        last_seen = excluded.last_seen,
+                        min_level = excluded.min_level,
+                        max_level = excluded.max_level",
+                ) else {
+                    return;
+                };
+                for key in keys {
+                    if let Some(m) = self.mobs.get(key) {
+                        let _ = stmt.execute(params![
+                            m.mob_name,
+                            m.location_id,
+                            m.location_name,
+                            m.region,
+                            m.seen_count as i64,
+                            m.last_seen as i64,
+                            m.min_level,
+                            m.max_level,
+                        ]);
                     }
-                    if max_level > existing.max_level {
-                        existing.max_level = max_level;
-                    }
-                    migrated = true;
-                }
-                None => {
-                    self.mobs.insert(
-                        key,
-                        MobSighting {
-                            mob_name,
-                            location_id,
-                            location_name: c[2].to_string(),
-                            region: c[3].to_string(),
-                            seen_count,
-                            last_seen,
-                            min_level,
-                            max_level,
-                        },
-                    );
                 }
             }
-        }
-        if migrated {
-            self.save_mobs();
-        }
+            let _ = tx.commit();
+        });
     }
 
-    fn load_drops(&mut self) {
-        let Ok(txt) = fs::read_to_string(&self.drop_path) else {
-            return;
-        };
-        let mut migrated = false;
-        for line in txt.lines().skip(1) {
-            let c: Vec<&str> = line.split('\t').collect();
-            if c.len() < 8 {
-                continue;
-            }
-            let raw_name = c[0];
-            let mob_name = strip_mob_flags(raw_name);
-            if mob_name != raw_name {
-                migrated = true;
-            }
-            let Ok(item_id) = c[1].parse::<i32>() else {
-                continue;
+    fn upsert_drops(&self, keys: &[(String, i32)]) {
+        self.db.with_conn(|conn| {
+            let Ok(tx) = conn.transaction() else {
+                return;
             };
-            let count: u32 = c[5].parse().unwrap_or(0);
-            let source = c[6].to_string();
-            let last_seen: u64 = c[7].parse().unwrap_or(0);
-            let key = (mob_name.clone(), item_id);
-            match self.drops.get_mut(&key) {
-                Some(existing) => {
-                    existing.count = existing.count.saturating_add(count);
-                    if source == "Live" {
-                        existing.source = "Live".into();
+            {
+                let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO drops
+                     (mob_name, item_id, item_name, region, craft_use, count, source, last_seen)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(mob_name, item_id) DO UPDATE SET
+                        item_name = excluded.item_name,
+                        region = excluded.region,
+                        craft_use = excluded.craft_use,
+                        count = excluded.count,
+                        source = excluded.source,
+                        last_seen = excluded.last_seen",
+                ) else {
+                    return;
+                };
+                for key in keys {
+                    if let Some(d) = self.drops.get(key) {
+                        let _ = stmt.execute(params![
+                            d.mob_name,
+                            d.item_id,
+                            d.item_name,
+                            d.region,
+                            d.craft_use,
+                            d.count as i64,
+                            d.source,
+                            d.last_seen as i64,
+                        ]);
                     }
-                    if existing.region.is_empty() && !c[3].is_empty() {
-                        existing.region = c[3].to_string();
-                    }
-                    if existing.craft_use.is_empty() && !c[4].is_empty() {
-                        existing.craft_use = c[4].to_string();
-                    }
-                    existing.last_seen = existing.last_seen.max(last_seen);
-                    migrated = true;
-                }
-                None => {
-                    self.drops.insert(
-                        key,
-                        DropRecord {
-                            mob_name,
-                            item_id,
-                            item_name: c[2].to_string(),
-                            region: c[3].to_string(),
-                            craft_use: c[4].to_string(),
-                            count,
-                            source,
-                            last_seen,
-                        },
-                    );
                 }
             }
-        }
-        if migrated {
-            self.save_drops();
-        }
-    }
-
-    pub fn save_locations(&self) {
-        let mut lines = Vec::with_capacity(self.locations.len() + 1);
-        lines.push("location_id\tlocation_name\tx\ty\tregion\tkingdom\tworld\tvisits\tlast_seen".into());
-        let mut list: Vec<_> = self.locations.values().collect();
-        list.sort_by_key(|l| l.location_id);
-        for l in list {
-            lines.push(format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                l.location_id,
-                clean(&l.location_name),
-                l.x,
-                l.y,
-                clean(&l.region),
-                clean(&l.kingdom),
-                clean(&l.world),
-                l.visits,
-                l.last_seen
-            ));
-        }
-        let _ = fs::write(&self.loc_path, lines.join("\n"));
-    }
-
-    pub fn save_mobs(&self) {
-        let mut lines = Vec::with_capacity(self.mobs.len() + 1);
-        lines.push(
-            "mob_name\tlocation_id\tlocation_name\tregion\tseen_count\tlast_seen\tmin_level\tmax_level"
-                .into(),
-        );
-        let mut list: Vec<_> = self.mobs.values().collect();
-        list.sort_by(|a, b| a.mob_name.cmp(&b.mob_name).then_with(|| a.location_id.cmp(&b.location_id)));
-        for m in list {
-            lines.push(format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                clean(&m.mob_name),
-                m.location_id,
-                clean(&m.location_name),
-                clean(&m.region),
-                m.seen_count,
-                m.last_seen,
-                m.min_level,
-                m.max_level
-            ));
-        }
-        let _ = fs::write(&self.mob_path, lines.join("\n"));
-    }
-
-    pub fn save_drops(&self) {
-        let mut lines = Vec::with_capacity(self.drops.len() + 1);
-        lines.push("mob_name\titem_id\titem_name\tregion\tcraft_use\tcount\tsource\tlast_seen".into());
-        let mut list: Vec<_> = self.drops.values().collect();
-        list.sort_by(|a, b| a.mob_name.cmp(&b.mob_name).then_with(|| a.item_name.cmp(&b.item_name)));
-        for d in list {
-            lines.push(format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                clean(&d.mob_name),
-                d.item_id,
-                clean(&d.item_name),
-                clean(&d.region),
-                clean(&d.craft_use),
-                d.count,
-                clean(&d.source),
-                d.last_seen
-            ));
-        }
-        let _ = fs::write(&self.drop_path, lines.join("\n"));
+            let _ = tx.commit();
+        });
     }
 
     pub fn ingest_codex_drops(&mut self, known: &[KnownDrop]) {
@@ -323,24 +273,28 @@ impl WorldDb {
             return;
         }
         self.codex_loaded = true;
-        let mut changed = false;
+        let mut changed_keys = Vec::new();
         for k in known {
             let clean_mob = strip_mob_flags(&k.mob_name);
             let key = (clean_mob.clone(), k.item_id);
             match self.drops.get_mut(&key) {
                 Some(existing) => {
+                    let mut touched = false;
                     if existing.craft_use.is_empty() && !k.craft_use.is_empty() {
                         existing.craft_use = k.craft_use.clone();
-                        changed = true;
+                        touched = true;
                     }
                     if existing.region.is_empty() && !k.region_hint.is_empty() {
                         existing.region = k.region_hint.clone();
-                        changed = true;
+                        touched = true;
+                    }
+                    if touched {
+                        changed_keys.push(key);
                     }
                 }
                 None => {
                     self.drops.insert(
-                        key,
+                        key.clone(),
                         DropRecord {
                             mob_name: clean_mob,
                             item_id: k.item_id,
@@ -352,13 +306,13 @@ impl WorldDb {
                             last_seen: 0,
                         },
                     );
-                    changed = true;
+                    changed_keys.push(key);
                 }
             }
         }
-        if changed {
+        if !changed_keys.is_empty() {
             self.generation = self.generation.wrapping_add(1);
-            self.save_drops();
+            self.upsert_drops(&changed_keys);
         }
     }
 
@@ -396,7 +350,9 @@ impl WorldDb {
             }
         }
         self.generation = self.generation.wrapping_add(1);
-        self.save_locations();
+        if let Some(entry) = self.locations.get(&loc.location_id) {
+            self.upsert_location(entry);
+        }
     }
 
     pub fn record_mobs(&mut self, loc: &LocationInfo, targets: &[TargetInfo]) {
@@ -404,7 +360,7 @@ impl WorldDb {
             return;
         }
         let ts = now_secs();
-        let mut changed = false;
+        let mut changed_keys = Vec::new();
         let mut seen_names = HashSet::new();
         for t in targets {
             if !t.is_mob || t.label.is_empty() || t.label.starts_with("pers ") || t.label.starts_with("Target #") {
@@ -418,25 +374,29 @@ impl WorldDb {
             let first_in_tick = seen_names.insert(base_name.clone());
             match self.mobs.get_mut(&key) {
                 Some(m) => {
+                    let mut touched = false;
                     if t.level > 0 {
                         if m.min_level == 0 || t.level < m.min_level {
                             m.min_level = t.level;
-                            changed = true;
+                            touched = true;
                         }
                         if t.level > m.max_level {
                             m.max_level = t.level;
-                            changed = true;
+                            touched = true;
                         }
                     }
                     if first_in_tick && ts.saturating_sub(m.last_seen) >= 30 {
                         m.seen_count = m.seen_count.saturating_add(1);
                         m.last_seen = ts;
-                        changed = true;
+                        touched = true;
+                    }
+                    if touched {
+                        changed_keys.push(key);
                     }
                 }
                 None => {
                     self.mobs.insert(
-                        key,
+                        key.clone(),
                         MobSighting {
                             mob_name: base_name,
                             location_id: loc.location_id,
@@ -448,13 +408,13 @@ impl WorldDb {
                             max_level: t.level,
                         },
                     );
-                    changed = true;
+                    changed_keys.push(key);
                 }
             }
         }
-        if changed {
+        if !changed_keys.is_empty() {
             self.generation = self.generation.wrapping_add(1);
-            self.save_mobs();
+            self.upsert_mobs(&changed_keys);
         }
     }
 
@@ -483,7 +443,7 @@ impl WorldDb {
             }
             None => {
                 self.drops.insert(
-                    key,
+                    key.clone(),
                     DropRecord {
                         mob_name: clean_mob,
                         item_id,
@@ -498,7 +458,7 @@ impl WorldDb {
             }
         }
         self.generation = self.generation.wrapping_add(1);
-        self.save_drops();
+        self.upsert_drops(&[key]);
     }
 
     pub fn unique_mob_count(&self) -> usize {
