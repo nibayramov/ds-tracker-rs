@@ -361,7 +361,10 @@ pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
     ]) {
         return Some(EquipSlot::Legs);
     }
-    if contains_any(&["boots", "boot", "shoes", "sandals", "sabaton", "treads", "slippers"]) {
+    if contains_any(&[
+        "boots", "boot", "shoes", "sandals", "sabaton", "treads", "slippers", "clutch", "talon",
+        "stride",
+    ]) {
         return Some(EquipSlot::Boots);
     }
     if contains_any(&["ring", "signet", "band"]) {
@@ -393,6 +396,12 @@ pub(super) enum UpgradeStatus {
     NotUpgrade,
 }
 
+impl UpgradeStatus {
+    pub fn is_any_upgrade(&self) -> bool {
+        matches!(self, Self::Upgrade | Self::FutureUpgrade { .. })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct UpgradeVerdict<'a> {
     pub slot: EquipSlot,
@@ -400,6 +409,17 @@ pub(super) struct UpgradeVerdict<'a> {
     pub status: UpgradeStatus,
     pub score_delta: f32,
     pub equipped: Option<&'a GearItem>,
+}
+
+impl UpgradeVerdict<'_> {
+    /// Short `L` / `R` side tag for dual-slot equipment (Rings & Weapons).
+    pub fn dual_slot_tag(&self) -> Option<&'static str> {
+        match self.target_slot_name {
+            "Left Ring" | "Main Hand (Left)" => Some("L"),
+            "Right Ring" | "Off Hand (Right)" => Some("R"),
+            _ => None,
+        }
+    }
 }
 
 /// Evaluate whether an inventory item is an upgrade for the given build & equipped gear.
@@ -433,15 +453,15 @@ pub(super) fn evaluate_inventory_item<'a>(
             let off = canonical[9];
             let off_is_weapon = off.map_or(false, |o| o.stats.base_max_dam > 0);
             match (main, off) {
-                (None, _) => ("Main Hand", None),
+                (None, _) => ("Main Hand (Left)", None),
                 (Some(m), Some(o)) if off_is_weapon => {
                     if score_stats(&m.stats, archetype) <= score_stats(&o.stats, archetype) {
-                        ("Main Hand", Some(m))
+                        ("Main Hand (Left)", Some(m))
                     } else {
-                        ("Off Hand", Some(o))
+                        ("Off Hand (Right)", Some(o))
                     }
                 }
-                (Some(m), _) => ("Main Hand", Some(m)),
+                (Some(m), _) => ("Main Hand (Left)", Some(m)),
             }
         }
         other => {
@@ -616,5 +636,67 @@ mod tests {
             v_future.status,
             UpgradeStatus::FutureUpgrade { req_level: 280 }
         ));
+    }
+
+    #[test]
+    fn dual_slot_recommends_left_or_right() {
+        let strong_ring = GearItem {
+            slot_order: 10,
+            slot: "Left Ring".into(),
+            base_name: "Ring of Agility [300]".into(),
+            stats: GearStats { dex: 50, ..Default::default() },
+            ..Default::default()
+        };
+        let weak_ring = GearItem {
+            slot_order: 11,
+            slot: "Right Ring".into(),
+            base_name: "Ring of Agility [260]".into(),
+            stats: GearStats { dex: 20, ..Default::default() },
+            ..Default::default()
+        };
+        let mut canonical: [Option<&GearItem>; 12] = [None; 12];
+        canonical[10] = Some(&strong_ring);
+        canonical[11] = Some(&weak_ring);
+
+        let cand_ring = InventoryItem {
+            base_name: "Ring of Agility [280]".into(),
+            item_level: 280,
+            max_durability: 2000,
+            stats: GearStats { dex: 35, ..Default::default() },
+            ..Default::default()
+        };
+        let v_ring = evaluate_inventory_item(&cand_ring, &canonical, 300, BuildArchetype::DexMelee)
+            .unwrap();
+        assert_eq!(v_ring.target_slot_name, "Right Ring");
+        assert_eq!(v_ring.dual_slot_tag(), Some("R"));
+
+        let weak_main = GearItem {
+            slot_order: 8,
+            slot: "Main Hand".into(),
+            base_name: "Dagger [260]".into(),
+            stats: GearStats { base_min_dam: 40, base_max_dam: 60, ..Default::default() },
+            ..Default::default()
+        };
+        let strong_off = GearItem {
+            slot_order: 9,
+            slot: "Off Hand".into(),
+            base_name: "Dagger [300]".into(),
+            stats: GearStats { base_min_dam: 60, base_max_dam: 90, ..Default::default() },
+            ..Default::default()
+        };
+        canonical[8] = Some(&weak_main);
+        canonical[9] = Some(&strong_off);
+
+        let cand_dagger = InventoryItem {
+            base_name: "Dagger [280]".into(),
+            item_level: 280,
+            max_durability: 2000,
+            stats: GearStats { base_min_dam: 55, base_max_dam: 80, ..Default::default() },
+            ..Default::default()
+        };
+        let v_wep = evaluate_inventory_item(&cand_dagger, &canonical, 300, BuildArchetype::DexMelee)
+            .unwrap();
+        assert_eq!(v_wep.target_slot_name, "Main Hand (Left)");
+        assert_eq!(v_wep.dual_slot_tag(), Some("L"));
     }
 }

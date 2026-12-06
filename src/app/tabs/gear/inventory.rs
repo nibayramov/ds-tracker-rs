@@ -44,7 +44,7 @@ impl TrackerApp {
         let equip_count = evaluated.iter().filter(|(_, v)| v.is_some()).count();
         let upgrade_count = evaluated
             .iter()
-            .filter(|(_, v)| matches!(v.as_ref().map(|x| &x.status), Some(UpgradeStatus::Upgrade)))
+            .filter(|(_, v)| v.as_ref().is_some_and(|x| x.status.is_any_upgrade()))
             .count();
 
         // Filter bar + Search
@@ -105,7 +105,7 @@ impl TrackerApp {
                     InvFilter::All => true,
                     InvFilter::Equipment => verdict.is_some(),
                     InvFilter::Upgrades => {
-                        matches!(verdict.as_ref().map(|v| &v.status), Some(UpgradeStatus::Upgrade))
+                        verdict.as_ref().is_some_and(|v| v.status.is_any_upgrade())
                     }
                 };
                 if !pass_filter {
@@ -139,7 +139,8 @@ impl TrackerApp {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     for (item, verdict) in row {
                         let tex = self.resolve_item_texture(ui.ctx(), item.item_id);
-                        let resp = render_inventory_tile(ui, item, tex, verdict.as_ref());
+                        let resp =
+                            render_inventory_tile(ui, item, tex, verdict.as_ref(), player_level);
                         if resp.clicked() {
                             self.pending
                                 .push(UiAction::WebSearch(item.base_name.clone()));
@@ -164,6 +165,7 @@ fn render_inventory_tile(
     item: &InventoryItem,
     tex: Option<egui::TextureId>,
     verdict: Option<&UpgradeVerdict<'_>>,
+    player_level: i32,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::click());
 
@@ -198,29 +200,41 @@ fn render_inventory_tile(
 
     let p = ui.painter();
 
-    // Top-right Power-Up Arrow badge for upgrades!
-    if is_upgrade {
-        let center = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
-        p.circle_filled(center, 10.0, Color32::from_rgb(0x0E, 0x2A, 0x1A));
-        p.circle_stroke(center, 10.0, Stroke::new(1.5_f32, GREEN));
-        p.text(
-            center,
-            Align2::CENTER_CENTER,
-            icons::ARROW_FAT_UP,
-            FontId::proportional(12.5),
-            GREEN,
-        );
-    } else if is_future {
-        let center = Pos2::new(rect.right() - 11.0, rect.top() + 11.0);
-        p.circle_filled(center, 9.0, Color32::from_rgb(0x2A, 0x1E, 0x0B));
-        p.circle_stroke(center, 9.0, Stroke::new(1.2_f32, AMBER));
-        p.text(
-            center,
-            Align2::CENTER_CENTER,
-            icons::ARROW_UP,
-            FontId::proportional(11.0),
-            AMBER,
-        );
+    // Top-right borderless double-chevron up indicator (bright green + crisp drop shadow + optional L/R tag)
+    if is_upgrade || is_future {
+        let accent = if is_upgrade {
+            Color32::from_rgb(0x34, 0xF5, 0x7A)
+        } else {
+            Color32::from_rgb(0x4A, 0xDE, 0x80)
+        };
+        let side = verdict.and_then(|v| v.dual_slot_tag());
+
+        // Double chevron anchor in top-right corner
+        let chev_center = Pos2::new(rect.right() - 12.5, rect.top() + 12.5);
+        draw_double_chevron_up(p, chev_center, accent);
+
+        if let Some(side_lbl) = side {
+            let font = FontId::monospace(13.0);
+            let pos = Pos2::new(chev_center.x - 11.0, chev_center.y + 0.5);
+            // Crisp dark outline for high contrast over bright sprites (no box/border)
+            for (dx, dy) in [
+                (-1.2, 0.0),
+                (1.2, 0.0),
+                (0.0, -1.2),
+                (0.0, 1.2),
+                (-1.0, -1.0),
+                (1.0, 1.0),
+            ] {
+                p.text(
+                    pos + Vec2::new(dx, dy),
+                    Align2::RIGHT_CENTER,
+                    side_lbl,
+                    font.clone(),
+                    Color32::from_black_alpha(235),
+                );
+            }
+            p.text(pos, Align2::RIGHT_CENTER, side_lbl, font, accent);
+        }
     }
 
     // Bottom-right stack count badge (`×14`)
@@ -237,18 +251,49 @@ fn render_inventory_tile(
         p.galley(badge.center() - galley.size() / 2.0, galley, TEXT);
     }
 
-    // Bottom-left item level tag for equippable gear
-    if item.item_level > 0 && verdict.is_some() {
+    // Bottom-left item level tag (red if above player level, blue if equippable)
+    if item.item_level > 0 {
+        let lvl_col = if player_level > 0 && item.item_level > player_level {
+            RED
+        } else {
+            BLUE
+        };
         let txt = item.item_level.to_string();
-        let galley = p.layout_no_wrap(txt, FontId::monospace(9.5), TEXT_DIM);
+        let galley = p.layout_no_wrap(txt, FontId::monospace(9.5), lvl_col);
         let sz = galley.size() + Vec2::new(5.0, 2.0);
         let badge = egui::Rect::from_min_size(
             Pos2::new(rect.left() + 3.0, rect.bottom() - sz.y - 3.0),
             sz,
         );
         p.rect_filled(badge, CornerRadius::same(4), Color32::from_black_alpha(190));
-        p.galley(badge.center() - galley.size() / 2.0, galley, TEXT_DIM);
+        p.galley(badge.center() - galley.size() / 2.0, galley, lvl_col);
     }
 
     resp
+}
+
+/// Draw a clean, borderless double-chevron-up (`^^`) with a dark drop shadow for high contrast.
+fn draw_double_chevron_up(p: &egui::Painter, center: Pos2, color: Color32) {
+    let half_w = 7.2_f32;
+    let h = 5.0_f32;
+    let gap = 5.6_f32;
+
+    let top_y = center.y - gap * 0.5 - h * 0.5;
+    let bot_y = center.y + gap * 0.5 - h * 0.5;
+
+    let chevron = |y: f32, dy: f32| {
+        vec![
+            Pos2::new(center.x - half_w, y + h + dy),
+            Pos2::new(center.x, y + dy),
+            Pos2::new(center.x + half_w, y + h + dy),
+        ]
+    };
+
+    let shadow = Stroke::new(5.6_f32, Color32::from_black_alpha(230));
+    let fg = Stroke::new(3.0_f32, color);
+
+    for y in [top_y, bot_y] {
+        p.add(egui::Shape::line(chevron(y, 1.0), shadow));
+        p.add(egui::Shape::line(chevron(y, 0.0), fg));
+    }
 }

@@ -16,7 +16,7 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use build::{detect_build, evaluate_inventory_item, UpgradeStatus};
+use build::{detect_build, evaluate_inventory_item};
 use card::{modifier_pill, render_empty_slot, render_gear_card};
 use model::{collect_stat_entries, GearSummary, CANONICAL_SLOTS};
 
@@ -50,11 +50,8 @@ impl TrackerApp {
             .inventory_items
             .iter()
             .filter(|it| {
-                matches!(
-                    evaluate_inventory_item(it, &summary.canonical, snap.level, active_build)
-                        .map(|v| v.status),
-                    Some(UpgradeStatus::Upgrade)
-                )
+                evaluate_inventory_item(it, &summary.canonical, snap.level, active_build)
+                    .is_some_and(|v| v.status.is_any_upgrade())
             })
             .count();
 
