@@ -330,24 +330,24 @@ impl StatWeights {
 fn base_weights_for(archetype: BuildArchetype) -> StatWeights {
     match archetype {
         BuildArchetype::DexMelee => StatWeights {
-            base_avg_dam: 2.60,
-            bonus_dam: 2.00,
+            base_avg_dam: 3.40,
+            bonus_dam: 2.80,
             mag_dam: 0.02,
-            str_stat: 1.20,
-            dex: 3.20,
+            str_stat: 1.50,
+            dex: 3.80,
             int_stat: 0.15,
-            chth: 0.14,
+            chth: 0.16,
             chtc: 0.02,
             con: 1.35,
             hp: 0.11,
-            ac: 0.10,
-            abs: 0.16,
-            soaking: 14.0,
-            fire_res: 0.06,
-            cold_res: 0.06,
-            light_res: 0.06,
+            ac: 0.06,
+            abs: 0.10,
+            soaking: 7.0,
+            fire_res: 0.04,
+            cold_res: 0.04,
+            light_res: 0.04,
             vampire: 18.0,
-            reflection: 6.0,
+            reflection: 3.5,
             mana_steal: 8.0,
             suppression: 6.0,
             hp_regen: 1.40,
@@ -356,24 +356,24 @@ fn base_weights_for(archetype: BuildArchetype) -> StatWeights {
             carry_weight: 0.20,
         },
         BuildArchetype::StrMelee => StatWeights {
-            base_avg_dam: 2.70,
-            bonus_dam: 2.10,
+            base_avg_dam: 3.50,
+            bonus_dam: 2.90,
             mag_dam: 0.02,
-            str_stat: 3.20,
-            dex: 1.10,
+            str_stat: 3.80,
+            dex: 1.35,
             int_stat: 0.10,
-            chth: 0.15,
+            chth: 0.17,
             chtc: 0.02,
             con: 1.50,
             hp: 0.12,
-            ac: 0.11,
-            abs: 0.18,
-            soaking: 14.0,
-            fire_res: 0.06,
-            cold_res: 0.06,
-            light_res: 0.06,
+            ac: 0.07,
+            abs: 0.11,
+            soaking: 7.5,
+            fire_res: 0.04,
+            cold_res: 0.04,
+            light_res: 0.04,
             vampire: 18.0,
-            reflection: 7.0,
+            reflection: 4.0,
             mana_steal: 6.0,
             suppression: 7.0,
             hp_regen: 1.50,
@@ -384,22 +384,22 @@ fn base_weights_for(archetype: BuildArchetype) -> StatWeights {
         BuildArchetype::Mage => StatWeights {
             base_avg_dam: 0.15,
             bonus_dam: 0.08,
-            mag_dam: 2.20,
+            mag_dam: 2.80,
             str_stat: 0.10,
             dex: 0.35,
-            int_stat: 3.30,
+            int_stat: 3.80,
             chth: 0.02,
-            chtc: 0.22,
+            chtc: 0.24,
             con: 1.30,
             hp: 0.10,
-            ac: 0.08,
-            abs: 0.14,
-            soaking: 12.0,
-            fire_res: 0.08,
-            cold_res: 0.08,
-            light_res: 0.08,
+            ac: 0.05,
+            abs: 0.09,
+            soaking: 6.5,
+            fire_res: 0.05,
+            cold_res: 0.05,
+            light_res: 0.05,
             vampire: 2.0,
-            reflection: 5.0,
+            reflection: 3.0,
             mana_steal: 16.0,
             suppression: 5.0,
             hp_regen: 1.00,
@@ -469,17 +469,33 @@ pub(super) fn effective_weights(archetype: BuildArchetype, prefs: &GearRecPrefs)
 
     match prefs.content_focus {
         ContentFocus::PvE => {
-            w.base_avg_dam *= 1.10;
-            w.bonus_dam *= 1.10;
-            w.mag_dam *= 1.10;
+            w.base_avg_dam *= 1.25;
+            w.bonus_dam *= 1.25;
+            w.mag_dam *= 1.25;
+            w.str_stat *= 1.10;
+            w.dex *= 1.10;
+            w.int_stat *= 1.10;
+            w.chth *= 1.10;
+            w.chtc *= 1.10;
             w.vampire *= 1.25;
             w.mana_steal *= 1.15;
             w.carry_weight *= 1.15;
-            w.fire_res *= 0.75;
-            w.cold_res *= 0.75;
-            w.light_res *= 0.75;
-            w.reflection *= 0.75;
-            w.suppression *= 0.75;
+            if archetype != BuildArchetype::Tank {
+                w.soaking *= 0.50;
+                w.ac *= 0.55;
+                w.abs *= 0.55;
+                w.fire_res *= 0.50;
+                w.cold_res *= 0.50;
+                w.light_res *= 0.50;
+                w.reflection *= 0.50;
+                w.suppression *= 0.50;
+            } else {
+                w.fire_res *= 0.75;
+                w.cold_res *= 0.75;
+                w.light_res *= 0.75;
+                w.reflection *= 0.75;
+                w.suppression *= 0.75;
+            }
         }
         ContentFocus::Balanced => {}
         ContentFocus::PvP => {
@@ -1333,6 +1349,34 @@ mod tests {
         let eq_helm = GearStats { bonus_dam: 74, reflection: 7, ..Default::default() };
         let bag_helm = GearStats { dex: 70, ..Default::default() };
         assert!(score_stats_with(&bag_helm, &w) > score_stats_with(&eq_helm, &w));
+    }
+
+    #[test]
+    fn pve_dex_flat_damage_beats_defensive_soaking_jacket() {
+        let mut prefs = GearRecPrefs::default();
+        prefs.content_focus = ContentFocus::PvE;
+        let w = effective_weights(BuildArchetype::DexMelee, &prefs);
+
+        // Armor of Fighting 0.4 [300] (+118 flat Damage) vs
+        // Sovereigns Magic Jacket [240] (+16% Soaking, +18 DEX, +37 AC, +21 Absorption)
+        let armor_of_fighting = GearStats {
+            bonus_dam: 118,
+            ..Default::default()
+        };
+        let sovereigns_jacket = GearStats {
+            soaking: 16,
+            dex: 18,
+            ac: 37,
+            abs: 21,
+            ..Default::default()
+        };
+
+        let fighting_score = score_stats_with(&armor_of_fighting, &w);
+        let jacket_score = score_stats_with(&sovereigns_jacket, &w);
+        assert!(
+            fighting_score > jacket_score,
+            "Expected Armor of Fighting ({fighting_score:.1}) to outscore Sovereigns Magic Jacket ({jacket_score:.1}) in Agile / DEX PvE"
+        );
     }
 
     #[test]
