@@ -548,13 +548,22 @@ pub fn click_target(hwnd_u32: u32, x: i32, y: i32) -> bool {
     true
 }
 
+struct CachedSlotImage {
+    size: usize,
+    version: u64,
+    /// `TMemoryStream.FMemory` addresses already confirmed to hold `bytes`,
+    /// avoiding repeated full-buffer reads when multiple slots share the same `item_id`.
+    known_ptrs: Vec<u32>,
+    bytes: Vec<u8>,
+}
+
 pub struct DarkSwordsReader {
     pid: u32,
     handle: HANDLE,
     globals: HashMap<String, u32>,
     gear_cache: RefCell<HashMap<(i32, i32), CachedGearMeta>>,
-    gear_image_cache: RefCell<HashMap<i32, Vec<u8>>>,
-    mob_image_cache: RefCell<HashMap<String, Vec<u8>>>,
+    gear_image_cache: RefCell<HashMap<i32, CachedSlotImage>>,
+    mob_image_cache: RefCell<HashMap<String, CachedSlotImage>>,
     last_inv_sig: RefCell<u64>,
 }
 
@@ -1243,11 +1252,7 @@ impl DarkSwordsReader {
                 if !cache.contains_key(&(item_id, unique_id)) {
                     missing.insert((item_id, unique_id));
                 }
-                if !img_cache.contains_key(&item_id) {
-                    if let Some(img_bytes) = self.read_slot_image(p) {
-                        img_cache.insert(item_id, img_bytes);
-                    }
-                }
+                self.refresh_slot_image(&mut img_cache, item_id, p);
                 mix(&mut sig, ((x as u32 as u64) << 32) | (y as u32 as u64));
                 mix(
                     &mut sig,
@@ -1593,9 +1598,9 @@ impl DarkSwordsReader {
         }
     }
 
-    /// Read raw JPEG/GIF/PNG bytes directly from a `TdsInventoryItem`'s embedded `TJPEGImage`.
+    /// Cheaply read `(mem_ptr, byte_len)` of a `TdsInventoryItem`'s embedded `TJPEGImage`.
     /// Chain: `slot + 0x08 -> TJPEGImage + 0x28 -> TJPEGData + 0x08 -> TMemoryStream (+0x04 mem, +0x08 size)`.
-    fn read_slot_image(&self, slot_ptr: u32) -> Option<Vec<u8>> {
+    fn read_slot_image_meta(&self, slot_ptr: u32) -> Option<(u32, usize)> {
         let jpg = self.read_u32(slot_ptr + 0x08);
         if jpg < 0x10000 {
             return None;
@@ -1613,6 +1618,10 @@ impl DarkSwordsReader {
         if mem < 0x10000 || !(16..=262_144).contains(&sz) {
             return None;
         }
+        Some((mem, sz))
+    }
+
+    fn read_valid_image_bytes(&self, mem: u32, sz: usize) -> Option<Vec<u8>> {
         let bytes = self.read_mem(mem, sz);
         let valid = bytes.starts_with(&[0xFF, 0xD8, 0xFF])
             || bytes.starts_with(b"GIF8")
@@ -1620,25 +1629,87 @@ impl DarkSwordsReader {
         if valid { Some(bytes) } else { None }
     }
 
-    /// Borrow cached raw item image bytes captured directly from DarkSwords.exe memory (zero clone).
+    /// Capture or refresh an embedded slot image in `cache`.
+    /// Detects when DarkSwords.exe swaps a temporary placeholder (e.g. grey sack)
+    /// for the real sprite by watching `(mem_ptr, size)` and bumping `version`.
+    fn refresh_slot_image<K: Eq + std::hash::Hash>(
+        &self,
+        cache: &mut HashMap<K, CachedSlotImage>,
+        key: K,
+        slot_ptr: u32,
+    ) {
+        let Some((mem, sz)) = self.read_slot_image_meta(slot_ptr) else {
+            return;
+        };
+        if let Some(entry) = cache.get_mut(&key) {
+            if entry.size == sz && entry.known_ptrs.contains(&mem) {
+                return;
+            }
+            let Some(bytes) = self.read_valid_image_bytes(mem, sz) else {
+                return;
+            };
+            if bytes == entry.bytes {
+                if entry.known_ptrs.len() < 32 {
+                    entry.known_ptrs.push(mem);
+                }
+                return;
+            }
+            entry.size = sz;
+            entry.version += 1;
+            entry.known_ptrs.clear();
+            entry.known_ptrs.push(mem);
+            entry.bytes = bytes;
+        } else if let Some(bytes) = self.read_valid_image_bytes(mem, sz) {
+            cache.insert(
+                key,
+                CachedSlotImage {
+                    size: sz,
+                    version: 1,
+                    known_ptrs: vec![mem],
+                    bytes,
+                },
+            );
+        }
+    }
+
+    /// Fast-path check for the current memory-image version of `item_id` (0 if none).
+    pub fn cached_item_image_version(&self, item_id: i32) -> u64 {
+        self.gear_image_cache
+            .borrow()
+            .get(&item_id)
+            .map(|e| e.version)
+            .unwrap_or(0)
+    }
+
+    /// Borrow cached raw item image `(version, bytes)` captured from DarkSwords.exe memory (zero clone).
     pub fn with_cached_item_image<R>(
         &self,
         item_id: i32,
-        f: impl FnOnce(&[u8]) -> R,
+        f: impl FnOnce(u64, &[u8]) -> R,
     ) -> Option<R> {
         let cache = self.gear_image_cache.borrow();
-        cache.get(&item_id).map(|bytes| f(bytes))
+        cache.get(&item_id).map(|e| f(e.version, &e.bytes))
     }
 
-    /// Borrow cached raw mob portrait bytes captured directly from DarkSwords.exe `TargetPanel` memory.
+    /// Fast-path check for the current memory-portrait version of `mob_name` (0 if none).
+    pub fn cached_mob_image_version(&self, mob_name: &str) -> u64 {
+        let key = crate::bestiary::normalize_mob_key(mob_name);
+        self.mob_image_cache
+            .borrow()
+            .get(&key)
+            .map(|e| e.version)
+            .unwrap_or(0)
+    }
+
+    /// Borrow cached raw mob portrait `(version, bytes)` captured from DarkSwords.exe `TargetPanel` memory.
     pub fn with_cached_mob_image<R>(
         &self,
         mob_name: &str,
-        f: impl FnOnce(&[u8]) -> R,
+        f: impl FnOnce(u64, &[u8]) -> R,
     ) -> Option<R> {
         let key = crate::bestiary::normalize_mob_key(mob_name);
         let cache = self.mob_image_cache.borrow();
-        cache.get(&key).map(|bytes| f(bytes))
+        cache.get(&key).map(|e| f(e.version, &e.bytes))
     }
 
     pub fn read_gear(&self) -> Vec<GearItem> {
@@ -1691,12 +1762,9 @@ impl DarkSwordsReader {
                 if item_id > 0 && !cache.contains_key(&(item_id, unique_id)) {
                     missing.insert((item_id, unique_id));
                 }
-                if item_id > 0 && !self.gear_image_cache.borrow().contains_key(&item_id) {
-                    if let Some(img_bytes) = self.read_slot_image(p) {
-                        self.gear_image_cache
-                            .borrow_mut()
-                            .insert(item_id, img_bytes);
-                    }
+                if item_id > 0 {
+                    let mut img_cache = self.gear_image_cache.borrow_mut();
+                    self.refresh_slot_image(&mut img_cache, item_id, p);
                 }
                 raw_slots.push((slot_order, slot, item_id, unique_id, durability));
             }
@@ -1909,10 +1977,9 @@ impl DarkSwordsReader {
                             .unwrap_or_else(|| format!("Target #{}", idx + 1));
                         if is_mob && !lbl.starts_with("pers ") && !lbl.starts_with("Target #") {
                             let key = crate::bestiary::normalize_mob_key(&lbl);
-                            if !key.is_empty() && !self.mob_image_cache.borrow().contains_key(&key) {
-                                if let Some(img_bytes) = self.read_slot_image(p) {
-                                    self.mob_image_cache.borrow_mut().insert(key, img_bytes);
-                                }
+                            if !key.is_empty() {
+                                let mut mob_cache = self.mob_image_cache.borrow_mut();
+                                self.refresh_slot_image(&mut mob_cache, key, p);
                             }
                         }
                         targets.push(TargetInfo {

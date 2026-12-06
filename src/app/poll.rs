@@ -588,9 +588,12 @@ impl TrackerApp {
             if !t.is_mob || t.label.starts_with("pers ") || t.label.starts_with("Target #") {
                 continue;
             }
-            reader.with_cached_mob_image(&t.label, |bytes| {
-                self.mob_avatars.register_live_bytes(ctx, &t.label, bytes);
-            });
+            let mem_ver = reader.cached_mob_image_version(&t.label);
+            if mem_ver > self.mob_avatars.live_version(&t.label) {
+                reader.with_cached_mob_image(&t.label, |ver, bytes| {
+                    self.mob_avatars.register_live_bytes(ctx, &t.label, ver, bytes);
+                });
+            }
         }
     }
 }

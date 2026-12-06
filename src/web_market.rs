@@ -165,40 +165,6 @@ pub(crate) fn http_get_https(host: &str, path: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-fn is_supported_image(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"GIF8")
-        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || bytes.starts_with(&[0x89, b'P', b'N', b'G'])
-        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-}
-
-/// Download an in-game item sprite from flow.darkswords.net.
-/// Note: despite the `.gif` URL, the server serves JPEG, GIF, PNG, or WebP depending on the item.
-pub fn fetch_item_gif(item_id: i32) -> Result<Vec<u8>, String> {
-    if item_id <= 0 {
-        return Err("invalid item_id".into());
-    }
-    let path = format!("/darkswords/items/{item_id}.gif");
-    let bytes = http_get_https_bytes("flow.darkswords.net", &path)?;
-    if !is_supported_image(&bytes) {
-        return Err("not a supported image".into());
-    }
-    Ok(bytes)
-}
-
-/// Download an in-game 75×100 monster portrait from flow.darkswords.net.
-pub fn fetch_avatar_image(avatar_id: i32) -> Result<Vec<u8>, String> {
-    if avatar_id <= 0 {
-        return Err("invalid avatar_id".into());
-    }
-    let path = format!("/darkswords/avatars/{avatar_id}.jpg");
-    let bytes = http_get_https_bytes("flow.darkswords.net", &path)?;
-    if !is_supported_image(&bytes) {
-        return Err("not a supported image".into());
-    }
-    Ok(bytes)
-}
-
 pub fn search_goods(query: &str) -> Result<Vec<WebListing>, String> {
     let q = query.trim();
     if q.is_empty() {

@@ -45,22 +45,26 @@ const INV_PANE_WIDTH: f32 = 458.0;
 const PANE_GAP: f32 = 14.0;
 
 impl TrackerApp {
-    /// Fast-path texture lookup: checks already-uploaded GPU texture first (zero clone),
-    /// then borrows in-memory game bytes if present, then falls back to async disk/web load.
+    /// Fast-path texture lookup: upgrades immediately if DarkSwords.exe refreshed an item's
+    /// in-memory sprite (e.g. swapping a temporary grey-sack placeholder for the real icon),
+    /// otherwise returns the already-uploaded GPU texture or queues a local PC cache load.
     pub(in crate::app::tabs) fn resolve_item_texture(
         &mut self,
         ctx: &egui::Context,
         item_id: i32,
     ) -> Option<egui::TextureId> {
+        if let Some(ref r) = self.reader {
+            let mem_ver = r.cached_item_image_version(item_id);
+            if mem_ver > self.item_icons.mem_version(item_id) {
+                if let Some(Some(tid)) = r.with_cached_item_image(item_id, |ver, bytes| {
+                    self.item_icons.register_bytes(ctx, item_id, ver, bytes)
+                }) {
+                    return Some(tid);
+                }
+            }
+        }
         if let Some(tid) = self.item_icons.get_ready(item_id) {
             return Some(tid);
-        }
-        if let Some(ref r) = self.reader {
-            if let Some(Some(tid)) = r.with_cached_item_image(item_id, |bytes| {
-                self.item_icons.register_bytes(ctx, item_id, bytes)
-            }) {
-                return Some(tid);
-            }
         }
         self.item_icons.get_or_request(item_id)
     }
