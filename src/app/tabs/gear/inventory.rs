@@ -10,7 +10,7 @@ use eframe::egui::{
     Ui, Vec2,
 };
 
-use crate::app::state::{InvFilter, UiAction};
+use crate::app::state::{HoverSlotKind, HoveredSlotHint, InvFilter, UiAction};
 use crate::app::TrackerApp;
 use crate::reader::{GearItem, InventoryItem};
 use crate::ui::icons;
@@ -20,7 +20,7 @@ use crate::ui::widgets::*;
 use super::build::UpgradeStatus;
 use super::cache::CachedInvItem;
 use super::card::draw_item_sprite_box;
-use super::tooltip::{render_item_tooltip, TooltipItem, TooltipMarket};
+use super::model::CANONICAL_SLOTS;
 
 /// Exact in-game inventory column count (5 items per row).
 const INV_COLS: usize = 5;
@@ -34,7 +34,9 @@ impl TrackerApp {
         ui: &mut Ui,
         canonical: &[Option<&GearItem>; 12],
         player_level: i32,
+        gear_fp: u64,
     ) {
+        self.hovered_inv_target = None;
         self.inv_cache
             .sync_valuation(&self.inventory_items, &self.price_db, self.inventory_gen);
         let est_sell_value = self.inv_cache.est_sell_value();
@@ -119,26 +121,54 @@ impl TrackerApp {
                 }
             }
 
-            ui.add_space(6.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.inv_search)
-                    .hint_text("Filter inventory...")
-                    .desired_width(180.0),
-            );
-            if !self.inv_search.is_empty() && icon_button(ui, icons::X, "Clear filter").clicked() {
-                self.inv_search.clear();
+            // Active paperdoll slot filter chip (click × to clear)
+            if let Some(slot_idx) = self.selected_gear_slot {
+                if let Some(def) = CANONICAL_SLOTS.get(slot_idx) {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("Slot: {} {}", def.name, icons::X))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(GOLD),
+                            )
+                            .fill(tint(GOLD, 0.18))
+                            .stroke(Stroke::new(1.0_f32, tint(GOLD, 0.55)))
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Clear slot filter")
+                        .clicked()
+                    {
+                        self.selected_gear_slot = None;
+                    }
+                }
             }
+
+            ui.add_space(4.0);
+            search_field(ui, &mut self.inv_search, "Filter inventory...", 190.0);
         });
 
         let filtered_len = self
             .inv_cache
-            .sync_filter(self.inv_filter, &self.inv_search)
+            .sync_filter(self.inv_filter, self.selected_gear_slot, &self.inv_search)
             .len();
 
         if filtered_len == 0 {
             card(ui, |ui| {
                 let msg = if total_count == 0 {
                     "Inventory is empty (open your in-game inventory if items haven't loaded yet)."
+                } else if let Some(slot_idx) = self.selected_gear_slot {
+                    let name = CANONICAL_SLOTS
+                        .get(slot_idx)
+                        .map(|d| d.name)
+                        .unwrap_or("this slot");
+                    return {
+                        ui.label(small(
+                            format!("No inventory items found for {name}."),
+                            TEXT_DIM,
+                        ));
+                    };
                 } else {
                     "No inventory items match the current filter."
                 };
@@ -172,9 +202,11 @@ impl TrackerApp {
                 let mut row_indices = [0usize; INV_COLS];
                 let row_len = end - start;
                 {
-                    let slice = self
-                        .inv_cache
-                        .sync_filter(self.inv_filter, &self.inv_search);
+                    let slice = self.inv_cache.sync_filter(
+                        self.inv_filter,
+                        self.selected_gear_slot,
+                        &self.inv_search,
+                    );
                     row_indices[..row_len].copy_from_slice(&slice[start..end]);
                 }
 
@@ -200,28 +232,46 @@ impl TrackerApp {
                             player_level,
                             has_buy,
                         );
+                        if resp.hovered() {
+                            if let Some(ref v) = cached.verdict {
+                                if let Some(slot_idx) = v.canonical_idx {
+                                    let kind = match v.status {
+                                        UpgradeStatus::Upgrade => HoverSlotKind::Upgrade,
+                                        UpgradeStatus::FutureUpgrade { .. } => {
+                                            HoverSlotKind::FutureUpgrade
+                                        }
+                                        UpgradeStatus::NotUpgrade => HoverSlotKind::SameSlot,
+                                    };
+                                    self.hovered_inv_target =
+                                        Some(HoveredSlotHint { slot_idx, kind });
+                                }
+                            }
+                        }
                         if resp.clicked() {
                             self.pending
                                 .push(UiAction::WebSearch(item.base_name.clone()));
                         }
-                        // Lazy tooltip: only build TooltipItem, verdict & market lookup when hovered
+                        // Lazy + hover-cached tooltip: O(1) market lookup, zero per-frame allocations on hit
                         resp.on_hover_ui(|ui| {
                             let slot_lbl = cached
                                 .verdict
                                 .as_ref()
                                 .map(|v| v.slot.label())
                                 .unwrap_or("Inventory Item");
-                            let tip_item = TooltipItem::from_inventory(item, slot_lbl);
                             let verdict = cached
                                 .verdict
                                 .as_ref()
                                 .map(|v| v.with_equipped(canonical));
                             let market = self.price_db.market_info_for_item(item.item_id);
-                            render_item_tooltip(
+                            self.tooltip_cache.render_inventory(
                                 ui,
-                                &tip_item,
+                                item,
+                                slot_lbl,
                                 verdict.as_ref(),
-                                TooltipMarket::from_option(market.as_ref()),
+                                market,
+                                self.inventory_gen,
+                                gear_fp,
+                                self.price_db.revision(),
                             );
                         });
                     }

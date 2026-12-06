@@ -182,6 +182,19 @@ pub enum GearSubTab {
     Inventory,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HoverSlotKind {
+    Upgrade,
+    FutureUpgrade,
+    SameSlot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HoveredSlotHint {
+    pub slot_idx: usize,
+    pub kind: HoverSlotKind,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InvFilter {
     All,

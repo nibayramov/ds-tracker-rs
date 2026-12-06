@@ -315,6 +315,24 @@ impl EquipSlot {
             Self::Ring | Self::Weapon => None,
         }
     }
+
+    /// Whether an item of this `EquipSlot` can be equipped in canonical paperdoll slot `slot_idx` (0..12).
+    pub fn matches_canonical(self, slot_idx: usize) -> bool {
+        match slot_idx {
+            0 => self == Self::Head,
+            1 => self == Self::Neck,
+            2 => self == Self::Cloak,
+            3 => self == Self::Armor,
+            4 => self == Self::Gloves,
+            5 => self == Self::Belt,
+            6 => self == Self::Legs,
+            7 => self == Self::Boots,
+            8 => self == Self::Weapon,
+            9 => matches!(self, Self::Weapon | Self::Shield),
+            10 | 11 => self == Self::Ring,
+            _ => false,
+        }
+    }
 }
 
 /// Infer which equipment slot an inventory item belongs to, or `None` for non-equippable items.
@@ -819,5 +837,19 @@ mod tests {
             .unwrap();
         assert_eq!(v_wep.target_slot_name, "Main Hand (Left)");
         assert_eq!(v_wep.dual_slot_tag(), Some("L"));
+    }
+
+    #[test]
+    fn equip_slot_matches_canonical_slots() {
+        assert!(EquipSlot::Head.matches_canonical(0));
+        assert!(!EquipSlot::Head.matches_canonical(1));
+        assert!(EquipSlot::Ring.matches_canonical(10));
+        assert!(EquipSlot::Ring.matches_canonical(11));
+        assert!(!EquipSlot::Ring.matches_canonical(8));
+        assert!(EquipSlot::Weapon.matches_canonical(8));
+        assert!(EquipSlot::Weapon.matches_canonical(9));
+        assert!(!EquipSlot::Shield.matches_canonical(8));
+        assert!(EquipSlot::Shield.matches_canonical(9));
+        assert!(!EquipSlot::Boots.matches_canonical(99));
     }
 }

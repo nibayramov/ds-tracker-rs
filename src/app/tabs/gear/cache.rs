@@ -42,6 +42,7 @@ pub(crate) struct InventoryCache {
 
     filter_dirty: bool,
     last_filter: Option<InvFilter>,
+    last_slot_filter: Option<usize>,
     last_query: String,
     filtered_indices: Vec<usize>,
 
@@ -165,15 +166,22 @@ impl InventoryCache {
         true
     }
 
-    /// Ensure cached filtered indices match `(filter, search)` and return the slice.
-    pub fn sync_filter(&mut self, filter: InvFilter, search: &str) -> &[usize] {
+    /// Ensure cached filtered indices match `(filter, slot_filter, search)` and return the slice.
+    pub fn sync_filter(
+        &mut self,
+        filter: InvFilter,
+        slot_filter: Option<usize>,
+        search: &str,
+    ) -> &[usize] {
         let trimmed = search.trim();
         let query_changed = self.last_filter != Some(filter)
+            || self.last_slot_filter != slot_filter
             || self.last_query.len() != trimmed.len()
             || !self.last_query.eq_ignore_ascii_case(trimmed);
 
         if self.filter_dirty || query_changed {
             self.last_filter = Some(filter);
+            self.last_slot_filter = slot_filter;
             self.last_query.clear();
             self.last_query.push_str(&trimmed.to_ascii_lowercase());
 
@@ -189,6 +197,15 @@ impl InventoryCache {
                 };
                 if !pass_filter {
                     continue;
+                }
+                if let Some(slot_idx) = slot_filter {
+                    if !entry
+                        .verdict
+                        .as_ref()
+                        .is_some_and(|v| v.slot.matches_canonical(slot_idx))
+                    {
+                        continue;
+                    }
                 }
                 if !self.last_query.is_empty() && !entry.search_haystack.contains(&self.last_query)
                 {
@@ -317,10 +334,12 @@ mod tests {
         assert!(!cache.sync_eval(&items, &canonical, key));
 
         // Filter & search
-        assert_eq!(cache.sync_filter(InvFilter::All, ""), &[0, 1]);
-        assert_eq!(cache.sync_filter(InvFilter::Equipment, ""), &[1]);
-        assert_eq!(cache.sync_filter(InvFilter::Upgrades, ""), &[1]);
-        assert_eq!(cache.sync_filter(InvFilter::All, "POTION"), &[0]);
+        assert_eq!(cache.sync_filter(InvFilter::All, None, ""), &[0, 1]);
+        assert_eq!(cache.sync_filter(InvFilter::Equipment, None, ""), &[1]);
+        assert_eq!(cache.sync_filter(InvFilter::Upgrades, None, ""), &[1]);
+        assert_eq!(cache.sync_filter(InvFilter::All, None, "POTION"), &[0]);
+        assert_eq!(cache.sync_filter(InvFilter::All, Some(0), ""), &[1]);
+        assert!(cache.sync_filter(InvFilter::All, Some(7), "").is_empty());
 
         // Bumping inv_gen invalidates
         let key2 = EvalKey { inv_gen: 2, ..key };

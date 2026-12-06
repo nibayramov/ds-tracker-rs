@@ -1,28 +1,37 @@
-//! Gear tab: auto-detected build banner, Equipped Gear / Inventory sub-tabs,
-//! summary stat strip, aggregated stat pills, and responsive grids.
+//! Unified Gear & Inventory tab:
+//! - Wide mode (`avail >= 740px`): Left 3×7 in-game Paperdoll + Total Gear Bonuses paired
+//!   side-by-side with the Right 5-per-row Inventory grid (independent scrolling, live hover
+//!   cross-highlighting, and click-to-filter slots).
+//! - Compact mode (`avail < 740px`): Clean Equipped | Inventory switcher for narrow overlays.
 
 mod build;
 mod cache;
 mod card;
 mod inventory;
 mod model;
+mod paperdoll;
 mod tooltip;
 
 pub(crate) use cache::InventoryCache;
+pub(crate) use tooltip::TooltipCache;
 
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
 
 use crate::app::state::{BuildArchetype, GearSubTab};
 use crate::app::TrackerApp;
-use crate::reader::{GameSnapshot, GearItem};
+use crate::reader::GameSnapshot;
 use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
 use build::detect_build;
 use cache::{gear_fingerprint, EvalKey};
-use card::{modifier_pill, render_empty_slot, render_gear_card};
-use model::{collect_stat_entries, GearSummary, CANONICAL_SLOTS};
+use model::GearSummary;
+use paperdoll::GEAR_PANE_WIDTH;
+
+/// Minimum content width for the side-by-side Paperdoll + Inventory workspace.
+const SPLIT_BREAKPOINT: f32 = 740.0;
+const PANE_GAP: f32 = 14.0;
 
 impl TrackerApp {
     /// Fast-path texture lookup: checks already-uploaded GPU texture first (zero clone),
@@ -50,9 +59,10 @@ impl TrackerApp {
         let detected = detect_build(snap);
         let active_build = self.build_override.unwrap_or(detected.archetype);
 
+        let gear_fp = gear_fingerprint(&summary.canonical);
         let eval_key = EvalKey {
             inv_gen: self.inventory_gen,
-            gear_fp: gear_fingerprint(&summary.canonical),
+            gear_fp,
             player_level: snap.level,
             archetype: active_build,
         };
@@ -60,154 +70,140 @@ impl TrackerApp {
             .sync_eval(&self.inventory_items, &summary.canonical, eval_key);
         let upgrade_count = self.inv_cache.upgrade_count();
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
 
-                page_header(
-                    ui,
-                    "Gear & Inventory",
-                    &format!(
-                        "{} of 12 equipped  •  {} in inventory  •  Build: {} ({})",
-                        snap.gear.len(),
-                        self.inventory_items.len(),
-                        active_build.label(),
-                        detected.reason
-                    ),
+        // Fixed top header
+        page_header(
+            ui,
+            "Gear & Inventory",
+            &format!(
+                "{} of 12 equipped  •  {} in inventory  •  Build: {} ({})",
+                snap.gear.len(),
+                self.inventory_items.len(),
+                active_build.label(),
+                detected.reason
+            ),
+            |ui| {
+                let sel_label = match self.build_override {
+                    None => format!("Auto: {}", detected.archetype.label()),
+                    Some(b) => b.label().to_string(),
+                };
+                egui::ComboBox::from_id_salt("gear_build_selector")
+                    .selected_text(RichText::new(sel_label).size(12.0).color(GOLD))
+                    .width(155.0)
+                    .show_ui(ui, |ui| {
+                        let auto_lbl = format!("Auto ({})", detected.archetype.label());
+                        ui.selectable_value(&mut self.build_override, None, auto_lbl);
+                        for arch in BuildArchetype::ALL {
+                            ui.selectable_value(
+                                &mut self.build_override,
+                                Some(arch),
+                                arch.label(),
+                            );
+                        }
+                    });
+            },
+        );
+
+        let avail = ui.available_size();
+        if avail.x >= SPLIT_BREAKPOINT {
+            // ── Wide Split Workspace: Left Gear Paperdoll | Right Inventory ──
+            let left_w = GEAR_PANE_WIDTH;
+            let right_w = (avail.x - left_w - PANE_GAP).max(400.0);
+            let pane_h = avail.y.max(200.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = PANE_GAP;
+
+                // Left pane: Paperdoll + Total Gear Bonuses (independent scroll)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, pane_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        // Build profile selector (Auto or manual override)
-                        let sel_label = match self.build_override {
-                            None => format!("Auto: {}", detected.archetype.label()),
-                            Some(b) => b.label().to_string(),
-                        };
-                        egui::ComboBox::from_id_salt("gear_build_selector")
-                            .selected_text(RichText::new(sel_label).size(12.0).color(GOLD))
-                            .width(155.0)
-                            .show_ui(ui, |ui| {
-                                let auto_lbl = format!("Auto ({})", detected.archetype.label());
-                                ui.selectable_value(&mut self.build_override, None, auto_lbl);
-                                for arch in BuildArchetype::ALL {
-                                    ui.selectable_value(
-                                        &mut self.build_override,
-                                        Some(arch),
-                                        arch.label(),
-                                    );
-                                }
+                        egui::ScrollArea::vertical()
+                            .id_salt("gear_left_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.render_gear_pane(ui, snap, &summary, gear_fp);
                             });
                     },
                 );
 
-                // Sub-tab switcher: Equipped | Inventory (with live upgrade badge)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let eq_active = self.gear_subtab == GearSubTab::Equipped;
-                    if subtab_btn(
-                        ui,
-                        &format!("{} Equipped ({})", icons::SHIELD, snap.gear.len()),
-                        eq_active,
-                        GOLD,
-                    ) {
-                        self.gear_subtab = GearSubTab::Equipped;
-                    }
-
-                    let inv_active = self.gear_subtab == GearSubTab::Inventory;
-                    let inv_label = if upgrade_count > 0 {
-                        format!(
-                            "{} Inventory ({})  {} {}",
-                            icons::BACKPACK,
-                            self.inventory_items.len(),
-                            icons::ARROW_FAT_UP,
-                            upgrade_count
-                        )
-                    } else {
-                        format!(
-                            "{} Inventory ({})",
-                            icons::BACKPACK,
-                            self.inventory_items.len()
-                        )
-                    };
-                    let inv_accent = if upgrade_count > 0 { GREEN } else { GOLD };
-                    if subtab_btn(ui, &inv_label, inv_active, inv_accent) {
-                        self.gear_subtab = GearSubTab::Inventory;
-                    }
-                });
-
-                match self.gear_subtab {
-                    GearSubTab::Equipped => self.render_equipped_view(ui, snap, &summary),
-                    GearSubTab::Inventory => {
-                        self.render_inventory_view(ui, &summary.canonical, snap.level)
-                    }
-                }
+                // Right pane: Inventory (independent scroll)
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_w, pane_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("gear_right_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                let prev_hover = self.hovered_inv_target;
+                                self.render_inventory_view(
+                                    ui,
+                                    &summary.canonical,
+                                    snap.level,
+                                    gear_fp,
+                                );
+                                if self.hovered_inv_target != prev_hover {
+                                    ui.ctx().request_repaint();
+                                }
+                            });
+                    },
+                );
             });
-    }
-
-    fn render_equipped_view(
-        &mut self,
-        ui: &mut Ui,
-        snap: &GameSnapshot,
-        summary: &GearSummary<'_>,
-    ) {
-        let total_entries = collect_stat_entries(&summary.totals);
-
-        // 1. Summary Strip
-        let (dur_val, dur_col) = match summary.lowest_durability {
-            Some((slot, pct)) => (format!("{pct:.0}% ({slot})"), durability_color(pct)),
-            None => ("—".into(), TEXT_FAINT),
-        };
-
-        stat_strip(
-            ui,
-            &[
-                ("Slots", format!("{} / 12", snap.gear.len()), TEXT),
-                ("Weight", summary.total_weight.to_string(), TEXT_DIM),
-                ("Enchanted", summary.enchanted_count.to_string(), BLUE),
-                ("Lowest Dur", dur_val, dur_col),
-            ],
-        );
-
-        // 2. Aggregated Stat Pills
-        if !total_entries.is_empty() {
-            card_titled(ui, "Total Gear Bonuses", |_| {}, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                    for entry in &total_entries {
-                        modifier_pill(ui, *entry);
-                    }
-                });
-            });
-        }
-
-        // 3. Responsive Equipment Grid (12 canonical slots + any extra)
-        let avail = ui.available_width();
-        let cols = if avail >= 980.0 {
-            3
-        } else if avail >= 580.0 {
-            2
         } else {
-            1
-        };
+            // ── Compact Overlay Fallback: Equipped | Inventory Switcher ──
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let eq_active = self.gear_subtab == GearSubTab::Equipped;
+                if subtab_btn(
+                    ui,
+                    &format!("{} Equipped ({})", icons::SHIELD, snap.gear.len()),
+                    eq_active,
+                    GOLD,
+                ) {
+                    self.gear_subtab = GearSubTab::Equipped;
+                }
 
-        let mut slots: Vec<(&str, Option<&GearItem>)> =
-            Vec::with_capacity(CANONICAL_SLOTS.len() + summary.extras.len());
-        for (idx, def) in CANONICAL_SLOTS.iter().enumerate() {
-            slots.push((def.name, summary.canonical[idx]));
-        }
-        for extra in &summary.extras {
-            slots.push((extra.slot.as_str(), Some(*extra)));
-        }
-
-        for chunk in slots.chunks(cols) {
-            ui.columns(cols, |columns| {
-                for (c_idx, (slot_name, item_opt)) in chunk.iter().enumerate() {
-                    if let Some(item) = item_opt {
-                        let tex = self.resolve_item_texture(columns[c_idx].ctx(), item.item_id);
-                        render_gear_card(&mut columns[c_idx], item, tex, &mut self.pending);
-                    } else {
-                        render_empty_slot(&mut columns[c_idx], slot_name);
-                    }
+                let inv_active = self.gear_subtab == GearSubTab::Inventory;
+                let inv_label = if upgrade_count > 0 {
+                    format!(
+                        "{} Inventory ({})  {} {}",
+                        icons::BACKPACK,
+                        self.inventory_items.len(),
+                        icons::ARROW_FAT_UP,
+                        upgrade_count
+                    )
+                } else {
+                    format!(
+                        "{} Inventory ({})",
+                        icons::BACKPACK,
+                        self.inventory_items.len()
+                    )
+                };
+                let inv_accent = if upgrade_count > 0 { GREEN } else { GOLD };
+                if subtab_btn(ui, &inv_label, inv_active, inv_accent) {
+                    self.gear_subtab = GearSubTab::Inventory;
                 }
             });
+
+            egui::ScrollArea::vertical()
+                .id_salt("gear_compact_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                    match self.gear_subtab {
+                        GearSubTab::Equipped => self.render_gear_pane(ui, snap, &summary, gear_fp),
+                        GearSubTab::Inventory => self.render_inventory_view(
+                            ui,
+                            &summary.canonical,
+                            snap.level,
+                            gear_fp,
+                        ),
+                    }
+                });
         }
     }
 }

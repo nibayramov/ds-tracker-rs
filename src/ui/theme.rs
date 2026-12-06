@@ -175,5 +175,7 @@ pub fn apply(ctx: &egui::Context) {
         w.open.corner_radius = r;
 
         s.visuals = v;
+        s.interaction.tooltip_delay = 0.06;
+        s.interaction.show_tooltips_only_when_still = false;
     });
 }

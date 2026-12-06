@@ -50,6 +50,7 @@ pub struct ItemMarketInfo {
 pub struct PriceDb {
     path: PathBuf,
     entries: HashMap<(String, i32, String), PriceEntry>,
+    market_index: HashMap<i32, ItemMarketInfo>,
     revision: u64,
 }
 
@@ -103,6 +104,7 @@ impl PriceDb {
         let mut db = Self {
             path,
             entries: HashMap::new(),
+            market_index: HashMap::new(),
             revision: 0,
         };
 
@@ -156,6 +158,7 @@ impl PriceDb {
             }
         }
 
+        db.rebuild_market_index();
         db
     }
 
@@ -300,6 +303,7 @@ impl PriceDb {
 
         if changed > 0 {
             self.revision = self.revision.wrapping_add(1);
+            self.rebuild_market_index();
             self.save();
         }
         changed
@@ -310,6 +314,7 @@ impl PriceDb {
             !(e.item_id == item_id && e.side.eq_ignore_ascii_case("Buy"))
         });
         self.revision = self.revision.wrapping_add(1);
+        self.rebuild_market_index();
     }
 
     pub fn ingest_web_listing(
@@ -345,27 +350,32 @@ impl PriceDb {
             },
         );
         self.revision = self.revision.wrapping_add(1);
+        self.rebuild_market_index();
     }
 
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Combined market snapshot for a single item: highest buy order (instant-sell)
-    /// and lowest sell listing (market ask).
-    pub fn market_info_for_item(&self, item_id: i32) -> Option<ItemMarketInfo> {
-        let mut best_buy: Option<&PriceEntry> = None;
-        let mut buy_shops = 0usize;
-        let mut lowest_sell: Option<&PriceEntry> = None;
-        let mut sell_shops = 0usize;
-
+    /// Rebuild the O(1) per-item market summary index from `self.entries`.
+    fn rebuild_market_index(&mut self) {
+        self.market_index.clear();
         for e in self.entries.values() {
-            if e.item_id != item_id || e.price == 0 {
+            if e.price == 0 {
                 continue;
             }
+            let info = self
+                .market_index
+                .entry(e.item_id)
+                .or_insert_with(|| ItemMarketInfo {
+                    best_buy: None,
+                    buy_shops: 0,
+                    lowest_sell: None,
+                    sell_shops: 0,
+                });
             if e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt") {
-                buy_shops += 1;
-                let better = match best_buy {
+                info.buy_shops += 1;
+                let better = match &info.best_buy {
                     None => true,
                     Some(prev) => {
                         e.price > prev.price
@@ -373,11 +383,15 @@ impl PriceDb {
                     }
                 };
                 if better {
-                    best_buy = Some(e);
+                    info.best_buy = Some(ItemMarketQuote {
+                        price: e.price,
+                        shop_name: e.shop_name.clone(),
+                        location_id: e.location_id,
+                    });
                 }
             } else {
-                sell_shops += 1;
-                let better = match lowest_sell {
+                info.sell_shops += 1;
+                let better = match &info.lowest_sell {
                     None => true,
                     Some(prev) => {
                         e.price < prev.price
@@ -385,29 +399,20 @@ impl PriceDb {
                     }
                 };
                 if better {
-                    lowest_sell = Some(e);
+                    info.lowest_sell = Some(ItemMarketQuote {
+                        price: e.price,
+                        shop_name: e.shop_name.clone(),
+                        location_id: e.location_id,
+                    });
                 }
             }
         }
+    }
 
-        if best_buy.is_none() && lowest_sell.is_none() {
-            return None;
-        }
-
-        Some(ItemMarketInfo {
-            best_buy: best_buy.map(|e| ItemMarketQuote {
-                price: e.price,
-                shop_name: e.shop_name.clone(),
-                location_id: e.location_id,
-            }),
-            buy_shops,
-            lowest_sell: lowest_sell.map(|e| ItemMarketQuote {
-                price: e.price,
-                shop_name: e.shop_name.clone(),
-                location_id: e.location_id,
-            }),
-            sell_shops,
-        })
+    /// O(1) zero-allocation market snapshot for a single item: highest buy order (instant-sell)
+    /// and lowest sell listing (market ask).
+    pub fn market_info_for_item(&self, item_id: i32) -> Option<&ItemMarketInfo> {
+        self.market_index.get(&item_id)
     }
 
     /// Map of item_id -> highest buy order price for fast batch inventory valuation.
@@ -504,6 +509,7 @@ impl PriceDb {
         }
         if filled > 0 {
             self.revision = self.revision.wrapping_add(1);
+            self.rebuild_market_index();
             self.save();
         }
         filled
@@ -511,6 +517,7 @@ impl PriceDb {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.market_index.clear();
         self.revision = self.revision.wrapping_add(1);
         self.save();
     }
@@ -596,5 +603,37 @@ impl PriceDb {
             avg_price,
             listings,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn market_index_stays_in_sync() {
+        let mut db = PriceDb {
+            path: PathBuf::from("nonexistent_test_prices.tsv"),
+            entries: HashMap::new(),
+            market_index: HashMap::new(),
+            revision: 0,
+        };
+        assert!(db.market_info_for_item(42).is_none());
+
+        db.ingest_web_listing(42, "Ring", "Shop A", "Ark", 10, 500, 1, "Buy");
+        db.ingest_web_listing(42, "Ring", "Shop B", "Ark", 20, 800, 2, "Buy");
+        db.ingest_web_listing(42, "Ring", "Shop C", "Ark", 30, 1200, 1, "Sell");
+
+        let info = db.market_info_for_item(42).expect("indexed");
+        assert_eq!(info.buy_shops, 2);
+        assert_eq!(info.best_buy.as_ref().unwrap().price, 800);
+        assert_eq!(info.sell_shops, 1);
+        assert_eq!(info.lowest_sell.as_ref().unwrap().price, 1200);
+
+        db.clear_buys_for_item(42);
+        let info = db.market_info_for_item(42).expect("still has sell");
+        assert!(info.best_buy.is_none());
+        assert_eq!(info.buy_shops, 0);
+        assert_eq!(info.sell_shops, 1);
     }
 }
