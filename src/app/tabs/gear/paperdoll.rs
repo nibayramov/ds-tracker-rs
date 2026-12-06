@@ -303,6 +303,7 @@ fn render_equipped_tile(
         let wash = match hint.kind {
             HoverSlotKind::Upgrade => Color32::from_rgba_unmultiplied(0x5F, 0xD3, 0x8D, 36),
             HoverSlotKind::FutureUpgrade => Color32::from_rgba_unmultiplied(0xF0, 0xA8, 0x58, 32),
+            HoverSlotKind::Sidegrade => Color32::from_rgba_unmultiplied(0x6C, 0xD6, 0xC4, 30),
             HoverSlotKind::SameSlot => Color32::from_rgba_unmultiplied(0xE8, 0xBE, 0x6A, 24),
         };
         p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), wash);
@@ -408,6 +409,7 @@ fn render_empty_paperdoll_slot(
         let wash = match hint.kind {
             HoverSlotKind::Upgrade => Color32::from_rgba_unmultiplied(0x5F, 0xD3, 0x8D, 36),
             HoverSlotKind::FutureUpgrade => Color32::from_rgba_unmultiplied(0xF0, 0xA8, 0x58, 32),
+            HoverSlotKind::Sidegrade => Color32::from_rgba_unmultiplied(0x6C, 0xD6, 0xC4, 30),
             HoverSlotKind::SameSlot => Color32::from_rgba_unmultiplied(0xE8, 0xBE, 0x6A, 24),
         };
         p.rect_filled(rect.shrink(1.0), CornerRadius::same(7), wash);
@@ -472,6 +474,7 @@ fn slot_border_style(
         return match hint.kind {
             HoverSlotKind::Upgrade => (GREEN, 2.4),
             HoverSlotKind::FutureUpgrade => (AMBER, 2.0),
+            HoverSlotKind::Sidegrade => (TEAL, 1.9),
             HoverSlotKind::SameSlot => (GOLD, 1.8),
         };
     }

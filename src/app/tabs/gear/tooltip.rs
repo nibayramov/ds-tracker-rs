@@ -18,8 +18,9 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::build::{format_delta, stat_deltas, UpgradeStatus, UpgradeVerdict};
+use super::build::{format_delta, weighted_stat_deltas, StatWeights, UpgradeStatus, UpgradeVerdict};
 use super::model::{collect_stat_entries, display_name_str, durability_pct, parse_imbues};
+use super::prefs::GearRecPrefs;
 
 const TOOLTIP_WIDTH: f32 = 264.0;
 
@@ -37,6 +38,7 @@ pub(super) struct TooltipCacheKey {
     pub inv_gen: u64,
     pub gear_fp: u64,
     pub price_rev: u64,
+    pub prefs_fp: u64,
 }
 
 pub(super) struct TooltipItem<'a> {
@@ -120,6 +122,8 @@ pub(super) struct PreparedComparison {
     header_size: f32,
     header_strong: bool,
     header_color: Color32,
+    best_badge: Option<String>,
+    warning_line: Option<String>,
     sub_line: String,
     sub_color: Color32,
     deltas: Vec<(String, Color32)>,
@@ -160,6 +164,9 @@ impl PreparedTooltip {
         &mut self,
         item: &TooltipItem<'_>,
         verdict: Option<&UpgradeVerdict<'_>>,
+        weights: Option<&StatWeights>,
+        prefs: Option<&GearRecPrefs>,
+        profile_label: Option<&str>,
         market: TooltipMarket<'_>,
         footer_hint: Option<&'static str>,
     ) {
@@ -219,10 +226,15 @@ impl PreparedTooltip {
         }
 
         self.comparison = verdict.map(|v| {
-            let (header_text, header_size, header_strong, header_color) = match v.status {
+            let pct_str = if v.pct_delta >= 0.0 {
+                format!("+{:.1}%", v.pct_delta)
+            } else {
+                format!("{:.1}%", v.pct_delta)
+            };
+            let (header_text, header_size, header_strong, header_color) = match &v.status {
                 UpgradeStatus::Upgrade => (
                     format!(
-                        "{} Upgrade for {} (+{:.1})",
+                        "{} Upgrade for {} ({pct_str} • {:+.1})",
                         icons::ARROW_FAT_UP,
                         v.target_slot_name,
                         v.score_delta
@@ -233,18 +245,32 @@ impl PreparedTooltip {
                 ),
                 UpgradeStatus::FutureUpgrade { req_level } => (
                     format!(
-                        "{} Future upgrade for {} (Req Lv.{req_level}, +{:.1})",
+                        "{} Future upgrade for {} (Lv.{req_level}, {pct_str})",
                         icons::ARROW_UP,
                         v.target_slot_name,
-                        v.score_delta
                     ),
                     12.0,
                     true,
                     AMBER,
                 ),
+                UpgradeStatus::Sidegrade => (
+                    format!(
+                        "≈ Sidegrade for {} ({pct_str} • {:+.1})",
+                        v.target_slot_name, v.score_delta
+                    ),
+                    12.0,
+                    true,
+                    TEAL,
+                ),
+                UpgradeStatus::Incompatible { reason } => (
+                    format!("Skipped: {reason}"),
+                    11.5,
+                    false,
+                    TEXT_DIM,
+                ),
                 UpgradeStatus::NotUpgrade => (
                     format!(
-                        "vs. equipped {} ({:+.1})",
+                        "vs. equipped {} ({pct_str} • {:+.1})",
                         v.target_slot_name, v.score_delta
                     ),
                     12.0,
@@ -253,17 +279,38 @@ impl PreparedTooltip {
                 ),
             };
 
+            let best_badge = if v.is_best_in_bag {
+                Some(format!("{} #1 Best in bag for {}", icons::STAR, v.target_slot_name))
+            } else {
+                None
+            };
+            let warning_line = v.warning.as_ref().map(|w| format!("{} {w}", icons::WARNING));
+
             let (sub_line, sub_color, deltas) = if let Some(eq) = v.equipped {
                 let eq_name = display_name_str(&eq.base_name, eq.item_level);
-                let deltas = stat_deltas(item.stats, &eq.stats)
-                    .into_iter()
-                    .take(6)
-                    .map(|(kind, d)| {
-                        let col = if d > 0 { GREEN } else { RED };
-                        (format_delta(kind, d), col)
-                    })
-                    .collect();
-                (format!("Comparing to: {eq_name}"), TEXT_FAINT, deltas)
+                let deltas = if let (Some(w), Some(p)) = (weights, prefs) {
+                    weighted_stat_deltas(item.stats, &eq.stats, w, p)
+                        .into_iter()
+                        .take(8)
+                        .map(|wd| {
+                            if wd.ignored {
+                                (format!("{} (off)", format_delta(wd.kind, wd.delta)), TEXT_FAINT)
+                            } else {
+                                let col = if wd.delta > 0 { GREEN } else { RED };
+                                (format_delta(wd.kind, wd.delta), col)
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let prof = profile_label.unwrap_or("");
+                let sub = if prof.is_empty() {
+                    format!("vs. {eq_name}")
+                } else {
+                    format!("{prof}  •  vs. {eq_name}")
+                };
+                (sub, TEXT_FAINT, deltas)
             } else {
                 (
                     format!("{} slot is currently empty", v.target_slot_name),
@@ -277,6 +324,8 @@ impl PreparedTooltip {
                 header_size,
                 header_strong,
                 header_color,
+                best_badge,
+                warning_line,
                 sub_line,
                 sub_color,
                 deltas,
@@ -402,11 +451,12 @@ impl TooltipCache {
             inv_gen: 0,
             gear_fp,
             price_rev: 0,
+            prefs_fp: 0,
         };
         let prepared = self.get_or_build(key, |prep| {
             let dur_pct = durability_pct(item);
             let view = TooltipItem::from_gear(item, display_name, dur_pct);
-            prep.rebuild(&view, None, TooltipMarket::Hidden, footer_hint);
+            prep.rebuild(&view, None, None, None, None, TooltipMarket::Hidden, footer_hint);
         });
         render_prepared_tooltip(ui, prepared);
     }
@@ -418,10 +468,14 @@ impl TooltipCache {
         item: &InventoryItem,
         slot_label: &str,
         verdict: Option<&UpgradeVerdict<'_>>,
+        weights: &StatWeights,
+        prefs: &GearRecPrefs,
+        profile_label: &str,
         market: Option<&ItemMarketInfo>,
         inv_gen: u64,
         gear_fp: u64,
         price_rev: u64,
+        prefs_fp: u64,
     ) {
         let key = TooltipCacheKey {
             source: TooltipSource::Inventory,
@@ -430,10 +484,19 @@ impl TooltipCache {
             inv_gen,
             gear_fp,
             price_rev,
+            prefs_fp,
         };
         let prepared = self.get_or_build(key, |prep| {
             let view = TooltipItem::from_inventory(item, slot_label);
-            prep.rebuild(&view, verdict, TooltipMarket::from_option(market), None);
+            prep.rebuild(
+                &view,
+                verdict,
+                Some(weights),
+                Some(prefs),
+                Some(profile_label),
+                TooltipMarket::from_option(market),
+                None,
+            );
         });
         render_prepared_tooltip(ui, prepared);
     }
@@ -588,6 +651,12 @@ pub(super) fn render_prepared_tooltip(ui: &mut Ui, prep: &PreparedTooltip) {
             hdr = hdr.strong();
         }
         label_nowrap(ui, hdr);
+        if let Some(ref best) = cmp.best_badge {
+            label_nowrap(ui, RichText::new(best).size(11.0).strong().color(GOLD));
+        }
+        if let Some(ref warn) = cmp.warning_line {
+            label_nowrap(ui, small(warn, AMBER));
+        }
         ui.label(small(&cmp.sub_line, cmp.sub_color));
         for (delta_txt, col) in &cmp.deltas {
             label_nowrap(ui, mono(delta_txt, *col).size(11.0));
@@ -663,6 +732,7 @@ mod tests {
             inv_gen: 1,
             gear_fp: 999,
             price_rev: 2,
+            prefs_fp: 42,
         };
         let mut builds = 0usize;
         let _ = cache.get_or_build(k1, |p| {

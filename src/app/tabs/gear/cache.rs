@@ -10,10 +10,9 @@ use crate::prices::PriceDb;
 use crate::reader::{GearItem, InventoryItem};
 use crate::ui::icons;
 
-use super::build::{
-    evaluate_inventory_item_cached, CachedVerdict, EquippedScores,
-};
+use super::build::{evaluate_inventory_batch, BuildContext, CachedVerdict, UpgradeStatus};
 use super::model::fallback_icon;
+use super::prefs::GearRecPrefs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EvalKey {
@@ -21,6 +20,8 @@ pub(crate) struct EvalKey {
     pub gear_fp: u64,
     pub player_level: i32,
     pub archetype: BuildArchetype,
+    pub prefs_fp: u64,
+    pub build_ctx_fp: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +48,9 @@ pub(crate) struct InventoryCache {
     total_count: usize,
     equip_count: usize,
     upgrade_count: usize,
+    now_upgrade_count: usize,
+    future_upgrade_count: usize,
+    sidegrade_count: usize,
     bag_weight: i32,
     upgrade_indices: Vec<usize>,
 
@@ -89,9 +93,14 @@ pub(super) fn gear_fingerprint(canonical: &[Option<&GearItem>; 12]) -> u64 {
             mix(&mut h, ((s.dex as u32 as u64) << 32) | (s.con as u32 as u64));
             mix(&mut h, ((s.int_stat as u32 as u64) << 32) | (s.ac as u32 as u64));
             mix(&mut h, ((s.abs as u32 as u64) << 32) | (s.mag_dam as u32 as u64));
+            mix(&mut h, ((s.chth as u32 as u64) << 32) | (s.chtc as u32 as u64));
             mix(&mut h, ((s.hp as u32 as u64) << 32) | (s.mp as u32 as u64));
-            mix(&mut h, ((s.vampire as u32 as u64) << 32) | (s.reflection as u32 as u64));
-            mix(&mut h, s.soaking as u32 as u64);
+            mix(&mut h, ((s.hp_regen as u32 as u64) << 32) | (s.mp_regen as u32 as u64));
+            mix(&mut h, ((s.fire_res as u32 as u64) << 32) | (s.cold_res as u32 as u64));
+            mix(&mut h, ((s.light_res as u32 as u64) << 32) | (s.vampire as u32 as u64));
+            mix(&mut h, ((s.reflection as u32 as u64) << 32) | (s.soaking as u32 as u64));
+            mix(&mut h, ((s.mana_steal as u32 as u64) << 32) | (s.suppression as u32 as u64));
+            mix(&mut h, s.carry_weight as u32 as u64);
         } else {
             mix(&mut h, 0xFFFF_FFFF_FFFF_FFFF);
         }
@@ -106,41 +115,58 @@ impl InventoryCache {
 
     /// Ensure cached evaluations match `(inv_gen, gear_fp, player_level, archetype)`.
     /// Returns `true` if a recomputation occurred, `false` on O(1) cache hit.
-    pub fn sync_eval(
+    pub(super) fn sync_eval(
         &mut self,
         items: &[InventoryItem],
         canonical: &[Option<&GearItem>; 12],
+        ctx: &BuildContext,
+        prefs: &GearRecPrefs,
         key: EvalKey,
     ) -> bool {
         if self.eval_key == Some(key) && self.entries.len() == items.len() {
             return false;
         }
 
-        let eq_scores = EquippedScores::from_canonical(canonical, key.archetype);
+        let verdicts = evaluate_inventory_batch(
+            items,
+            canonical,
+            key.player_level,
+            key.archetype,
+            ctx,
+            prefs,
+        );
 
         self.entries.clear();
         self.entries.reserve(items.len());
         self.upgrade_indices.clear();
         let mut equip_count = 0usize;
         let mut upgrade_count = 0usize;
+        let mut now_upgrade_count = 0usize;
+        let mut future_upgrade_count = 0usize;
+        let mut sidegrade_count = 0usize;
         let mut bag_weight = 0i32;
 
-        for (idx, item) in items.iter().enumerate() {
+        for (idx, (item, verdict)) in items.iter().zip(verdicts).enumerate() {
             let qty = item.qty.max(1) as i32;
             bag_weight = bag_weight.saturating_add(item.weight.max(0).saturating_mul(qty));
 
-            let verdict = evaluate_inventory_item_cached(
-                item,
-                canonical,
-                &eq_scores,
-                key.player_level,
-                key.archetype,
-            );
             if let Some(ref v) = verdict {
                 equip_count += 1;
-                if v.status.is_any_upgrade() {
-                    upgrade_count += 1;
-                    self.upgrade_indices.push(idx);
+                match v.status {
+                    UpgradeStatus::Upgrade => {
+                        upgrade_count += 1;
+                        now_upgrade_count += 1;
+                        self.upgrade_indices.push(idx);
+                    }
+                    UpgradeStatus::FutureUpgrade { .. } => {
+                        upgrade_count += 1;
+                        future_upgrade_count += 1;
+                        self.upgrade_indices.push(idx);
+                    }
+                    UpgradeStatus::Sidegrade => {
+                        sidegrade_count += 1;
+                    }
+                    _ => {}
                 }
             }
 
@@ -176,9 +202,28 @@ impl InventoryCache {
             });
         }
 
+        // Sort upgrade indices: equippable-now first, #1 best-in-bag first, then highest % gain
+        self.upgrade_indices.sort_by(|&a, &b| {
+            let va = self.entries[a].verdict.as_ref().unwrap();
+            let vb = self.entries[b].verdict.as_ref().unwrap();
+            let tier_a = if va.status.is_now_upgrade() { 0u8 } else { 1u8 };
+            let tier_b = if vb.status.is_now_upgrade() { 0u8 } else { 1u8 };
+            tier_a
+                .cmp(&tier_b)
+                .then_with(|| vb.is_best_in_bag.cmp(&va.is_best_in_bag))
+                .then_with(|| {
+                    vb.pct_delta
+                        .partial_cmp(&va.pct_delta)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+
         self.total_count = items.len();
         self.equip_count = equip_count;
         self.upgrade_count = upgrade_count;
+        self.now_upgrade_count = now_upgrade_count;
+        self.future_upgrade_count = future_upgrade_count;
+        self.sidegrade_count = sidegrade_count;
         self.bag_weight = bag_weight;
         self.eval_key = Some(key);
         self.filter_dirty = true;
@@ -251,6 +296,22 @@ impl InventoryCache {
     #[inline]
     pub fn upgrade_count(&self) -> usize {
         self.upgrade_count
+    }
+
+    #[inline]
+    pub fn now_upgrade_count(&self) -> usize {
+        self.now_upgrade_count
+    }
+
+    #[inline]
+    pub fn future_upgrade_count(&self) -> usize {
+        self.future_upgrade_count
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn sidegrade_count(&self) -> usize {
+        self.sidegrade_count
     }
 
     #[inline]
@@ -382,15 +443,24 @@ mod tests {
 
         let mut cache = InventoryCache::new();
         let fp = gear_fingerprint(&canonical);
+        let prefs = GearRecPrefs::default();
+        let ctx = BuildContext {
+            archetype: BuildArchetype::DexMelee,
+            reason: "DEX".into(),
+            preferred_weapons: [false; 6],
+            offhand_style: super::super::build::OffhandStyle::Flexible,
+        };
         let key = EvalKey {
             inv_gen: 1,
             gear_fp: fp,
             player_level: 300,
             archetype: BuildArchetype::DexMelee,
+            prefs_fp: prefs.fingerprint(),
+            build_ctx_fp: ctx.fingerprint(),
         };
 
         // First call computes
-        assert!(cache.sync_eval(&items, &canonical, key));
+        assert!(cache.sync_eval(&items, &canonical, &ctx, &prefs, key));
         assert_eq!(cache.total_count(), 2);
         assert_eq!(cache.equip_count(), 1);
         assert_eq!(cache.upgrade_count(), 1);
@@ -398,7 +468,7 @@ mod tests {
         assert_eq!(cache.entry(1).lvl_label.as_deref(), Some("280"));
 
         // Second call with same key is O(1) cache hit
-        assert!(!cache.sync_eval(&items, &canonical, key));
+        assert!(!cache.sync_eval(&items, &canonical, &ctx, &prefs, key));
 
         // Filter & search
         assert_eq!(cache.sync_filter(InvFilter::All, None, ""), &[0, 1]);
@@ -410,6 +480,6 @@ mod tests {
 
         // Bumping inv_gen invalidates
         let key2 = EvalKey { inv_gen: 2, ..key };
-        assert!(cache.sync_eval(&items, &canonical, key2));
+        assert!(cache.sync_eval(&items, &canonical, &ctx, &prefs, key2));
     }
 }

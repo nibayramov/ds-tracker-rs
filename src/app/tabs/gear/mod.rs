@@ -9,11 +9,14 @@ mod cache;
 mod card;
 mod inventory;
 mod model;
+mod options_ui;
 mod paperdoll;
+mod prefs;
 mod tooltip;
 
 pub(crate) use cache::InventoryCache;
 pub(crate) use model::StatKind;
+pub(crate) use prefs::GearRecPrefs;
 pub(crate) use tooltip::TooltipCache;
 
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
@@ -25,10 +28,11 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use build::detect_build;
+use build::{detect_build, effective_weights};
 use cache::{gear_fingerprint, EvalKey};
 use model::GearSummary;
 use paperdoll::GEAR_PANE_WIDTH;
+use prefs::ContentFocus;
 
 /// Minimum content width for the 2-column Paperdoll + Inventory workspace.
 const SPLIT_BREAKPOINT: f32 = 740.0;
@@ -62,55 +66,147 @@ impl TrackerApp {
     pub(crate) fn render_gear_tab(&mut self, ui: &mut Ui, snap: &GameSnapshot) {
         let summary = GearSummary::from_gear(&snap.gear);
         let detected = detect_build(snap);
-        let active_build = self.build_override.unwrap_or(detected.archetype);
+        let active_build = self.gear_prefs.build_override.unwrap_or(detected.archetype);
 
         let gear_fp = gear_fingerprint(&summary.canonical);
+        let prefs_fp = self.gear_prefs.fingerprint();
         let eval_key = EvalKey {
             inv_gen: self.inventory_gen,
             gear_fp,
             player_level: snap.level,
             archetype: active_build,
+            prefs_fp,
+            build_ctx_fp: detected.fingerprint(),
         };
-        self.inv_cache
-            .sync_eval(&self.inventory_items, &summary.canonical, eval_key);
+        self.inv_cache.sync_eval(
+            &self.inventory_items,
+            &summary.canonical,
+            &detected,
+            &self.gear_prefs,
+            eval_key,
+        );
         self.inv_cache
             .sync_valuation(&self.inventory_items, &self.price_db, self.inventory_gen);
         let upgrade_count = self.inv_cache.upgrade_count();
+        let active_weights = effective_weights(active_build, &self.gear_prefs);
+        let profile_label = format!(
+            "{} • {}",
+            active_build.label(),
+            self.gear_prefs.content_focus.label()
+        );
 
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
 
         // Fixed top header
+        let mut prefs_changed = false;
         page_header(
             ui,
             "Inventory",
             &format!(
-                "{} of 12 equipped  •  {} in inventory  •  Build: {} ({})",
+                "{} of 12 equipped  •  {} in inventory  •  {} ({})",
                 snap.gear.len(),
                 self.inventory_items.len(),
-                active_build.label(),
+                profile_label,
                 detected.reason
             ),
             |ui| {
-                let sel_label = match self.build_override {
+                // ⚙ Options drawer toggle
+                let custom_n = self.gear_prefs.active_customization_count();
+                let opt_lbl = if custom_n > 0 {
+                    format!("{} Options ({custom_n})", icons::SLIDERS_HORIZONTAL)
+                } else {
+                    format!("{} Options", icons::SLIDERS_HORIZONTAL)
+                };
+                let opt_active = self.show_gear_options || custom_n > 0;
+                let opt_col = if opt_active { GOLD } else { TEXT_DIM };
+                let opt_fill = if self.show_gear_options {
+                    tint(GOLD, 0.20)
+                } else if custom_n > 0 {
+                    tint(GOLD, 0.10)
+                } else {
+                    SURFACE_HI
+                };
+                let opt_stroke = Stroke::new(
+                    1.0_f32,
+                    if opt_active { tint(GOLD, 0.48) } else { BORDER },
+                );
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(opt_lbl).size(12.0).color(opt_col))
+                            .fill(opt_fill)
+                            .stroke(opt_stroke)
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Customize gear recommendation rules, weapon locks, and stat priorities")
+                    .clicked()
+                {
+                    self.show_gear_options = !self.show_gear_options;
+                }
+
+                // Quick Content Focus selector (PvE / Bal / PvP)
+                for focus in ContentFocus::ALL.into_iter().rev() {
+                    let active = self.gear_prefs.content_focus == focus;
+                    let col = if active { GOLD } else { TEXT_DIM };
+                    let fill = if active { tint(GOLD, 0.14) } else { SURFACE };
+                    let stroke = Stroke::new(1.0_f32, if active { tint(GOLD, 0.45) } else { BORDER });
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(focus.short_label()).size(11.5).color(col))
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(5)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("{} gear scoring weights", focus.label()))
+                        .clicked()
+                    {
+                        if self.gear_prefs.content_focus != focus {
+                            self.gear_prefs.content_focus = focus;
+                            prefs_changed = true;
+                        }
+                    }
+                }
+
+                // Build preset selector
+                let sel_label = match self.gear_prefs.build_override {
                     None => format!("Auto: {}", detected.archetype.label()),
                     Some(b) => b.label().to_string(),
                 };
+                let prev_build = self.gear_prefs.build_override;
                 egui::ComboBox::from_id_salt("gear_build_selector")
                     .selected_text(RichText::new(sel_label).size(12.0).color(GOLD))
-                    .width(155.0)
+                    .width(150.0)
                     .show_ui(ui, |ui| {
                         let auto_lbl = format!("Auto ({})", detected.archetype.label());
-                        ui.selectable_value(&mut self.build_override, None, auto_lbl);
+                        ui.selectable_value(&mut self.gear_prefs.build_override, None, auto_lbl);
                         for arch in BuildArchetype::ALL {
                             ui.selectable_value(
-                                &mut self.build_override,
+                                &mut self.gear_prefs.build_override,
                                 Some(arch),
                                 arch.label(),
                             );
                         }
                     });
+                if self.gear_prefs.build_override != prev_build {
+                    prefs_changed = true;
+                }
             },
         );
+        if prefs_changed {
+            self.gear_prefs.save();
+        }
+
+        if self.show_gear_options {
+            options_ui::render_options_drawer(
+                ui,
+                &mut self.gear_prefs,
+                active_build,
+                &detected,
+                self.inv_cache.now_upgrade_count(),
+                self.inv_cache.future_upgrade_count(),
+            );
+        }
 
         let avail = ui.available_size();
         if avail.x >= WIDE_3COL_BREAKPOINT {
@@ -156,8 +252,11 @@ impl TrackerApp {
                                     ui,
                                     snap,
                                     &summary.canonical,
-                                    summary.total_weight,
+                                    summary.totals.carry_weight,
                                     gear_fp,
+                                    prefs_fp,
+                                    &active_weights,
+                                    &profile_label,
                                     false,
                                 );
                                 if self.hovered_inv_target != prev_hover {
@@ -181,7 +280,16 @@ impl TrackerApp {
                                 ui.set_width(inner_w);
                                 ui.set_max_width(inner_w);
                                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                                self.render_inventory_sidebar(ui, snap, summary.total_weight);
+                                self.render_inventory_sidebar(
+                                    ui,
+                                    snap,
+                                    &summary.canonical,
+                                    summary.totals.carry_weight,
+                                    gear_fp,
+                                    prefs_fp,
+                                    &active_weights,
+                                    &profile_label,
+                                );
                             });
                     },
                 );
@@ -224,8 +332,11 @@ impl TrackerApp {
                                     ui,
                                     snap,
                                     &summary.canonical,
-                                    summary.total_weight,
+                                    summary.totals.carry_weight,
                                     gear_fp,
+                                    prefs_fp,
+                                    &active_weights,
+                                    &profile_label,
                                     true,
                                 );
                                 if self.hovered_inv_target != prev_hover {
@@ -284,8 +395,11 @@ impl TrackerApp {
                             ui,
                             snap,
                             &summary.canonical,
-                            summary.total_weight,
+                            summary.totals.carry_weight,
                             gear_fp,
+                            prefs_fp,
+                            &active_weights,
+                            &profile_label,
                             true,
                         ),
                     }

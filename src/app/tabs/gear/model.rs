@@ -87,6 +87,9 @@ pub(crate) enum StatKind {
     Vampire,
     Reflection,
     Soaking,
+    ManaSteal,
+    Suppression,
+    CarryWeight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +155,9 @@ impl StatKind {
             Self::Vampire => (s.vampire != 0).then_some(StatValue::Percent(s.vampire)),
             Self::Reflection => (s.reflection != 0).then_some(StatValue::Percent(s.reflection)),
             Self::Soaking => (s.soaking != 0).then_some(StatValue::Percent(s.soaking)),
+            Self::ManaSteal => (s.mana_steal != 0).then_some(StatValue::Percent(s.mana_steal)),
+            Self::Suppression => (s.suppression != 0).then_some(StatValue::Percent(s.suppression)),
+            Self::CarryWeight => (s.carry_weight != 0).then_some(StatValue::Flat(s.carry_weight)),
         }
     }
     pub fn color(self) -> Color32 {
@@ -168,7 +174,8 @@ impl StatKind {
             Self::FireResist => "fire",
             Self::ColdResist => "cold",
             Self::LightningResist => "light",
-            Self::Vampire | Self::Reflection | Self::Soaking => "special",
+            Self::Vampire | Self::Reflection | Self::Soaking | Self::ManaSteal | Self::Suppression => "special",
+            Self::CarryWeight => "combat",
         };
         theme::stat_color(key)
     }
@@ -195,7 +202,10 @@ impl StatKind {
             Self::LightningResist => "+ Lightning Resist:",
             Self::Vampire => "+ % Vampire:",
             Self::Reflection => "+ % Reflection:",
-            Self::Soaking => "+ % Mana Soaked:",
+            Self::Soaking => "+ % Damage Soaked:",
+            Self::ManaSteal => "+ % Mana Steal:",
+            Self::Suppression => "+ % Suppression:",
+            Self::CarryWeight => "+ Carry Weight:",
         }
     }
 
@@ -282,8 +292,20 @@ impl StatKind {
                 "Reflects a percentage of incoming melee damage back onto the attacker.",
             ),
             Self::Soaking => (
-                "Mana Soaking",
-                "Restores Mana from combat damage, helping sustain skills and spells during fights.",
+                "Damage Soaking",
+                "Absorbs a percentage of incoming damage, significantly improving combat survivability.",
+            ),
+            Self::ManaSteal => (
+                "Mana Steal (Understanding)",
+                "Restores Mana equal to a percentage of the damage you deal on hit.",
+            ),
+            Self::Suppression => (
+                "Damage Suppression",
+                "Reduces reflected damage you take when attacking enemies with Reflection.",
+            ),
+            Self::CarryWeight => (
+                "Carry Capacity (Lightness)",
+                "Increases your maximum inventory carrying weight limit.",
             ),
         }
     }
@@ -313,6 +335,9 @@ impl StatEntry {
             (StatKind::Vampire, StatValue::Percent(v)) => format!("Vampire {v}%"),
             (StatKind::Reflection, StatValue::Percent(v)) => format!("Reflection {v}%"),
             (StatKind::Soaking, StatValue::Percent(v)) => format!("Soaking {v}%"),
+            (StatKind::ManaSteal, StatValue::Percent(v)) => format!("Mana Steal {v}%"),
+            (StatKind::Suppression, StatValue::Percent(v)) => format!("Suppression {v}%"),
+            (StatKind::CarryWeight, StatValue::Flat(v)) => format!("+{v} Carry Weight"),
             (_, StatValue::Flat(v)) => format!("+{v}"),
             (_, StatValue::Range(lo, hi)) => format!("{lo}-{hi}"),
             (_, StatValue::Percent(v)) => format!("{v}%"),
@@ -337,7 +362,7 @@ pub(super) fn collect_stat_entries(s: &GearStats) -> Vec<StatEntry> {
             value: StatValue::Range(s.base_min_dam, s.base_max_dam),
         });
     }
-    let flat_fields: [(StatKind, i32); 17] = [
+    let flat_fields: [(StatKind, i32); 18] = [
         (StatKind::BonusDamage, s.bonus_dam),
         (StatKind::Strength, s.str_stat),
         (StatKind::Dexterity, s.dex),
@@ -355,6 +380,7 @@ pub(super) fn collect_stat_entries(s: &GearStats) -> Vec<StatEntry> {
         (StatKind::FireResist, s.fire_res),
         (StatKind::ColdResist, s.cold_res),
         (StatKind::LightningResist, s.light_res),
+        (StatKind::CarryWeight, s.carry_weight),
     ];
     for (kind, v) in flat_fields {
         if v != 0 {
@@ -364,10 +390,12 @@ pub(super) fn collect_stat_entries(s: &GearStats) -> Vec<StatEntry> {
             });
         }
     }
-    let pct_fields: [(StatKind, i32); 3] = [
+    let pct_fields: [(StatKind, i32); 5] = [
         (StatKind::Vampire, s.vampire),
         (StatKind::Reflection, s.reflection),
         (StatKind::Soaking, s.soaking),
+        (StatKind::ManaSteal, s.mana_steal),
+        (StatKind::Suppression, s.suppression),
     ];
     for (kind, v) in pct_fields {
         if v != 0 {

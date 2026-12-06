@@ -186,6 +186,7 @@ pub enum GearSubTab {
 pub enum HoverSlotKind {
     Upgrade,
     FutureUpgrade,
+    Sidegrade,
     SameSlot,
 }
 

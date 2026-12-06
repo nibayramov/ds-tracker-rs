@@ -101,6 +101,9 @@ pub struct GearStats {
     pub vampire: i32,
     pub reflection: i32,
     pub soaking: i32,
+    pub mana_steal: i32,
+    pub suppression: i32,
+    pub carry_weight: i32,
 }
 
 impl GearStats {
@@ -128,7 +131,10 @@ impl GearStats {
                 | self.light_res
                 | self.vampire
                 | self.reflection
-                | self.soaking)
+                | self.soaking
+                | self.mana_steal
+                | self.suppression
+                | self.carry_weight)
                 != 0
     }
 }
@@ -157,6 +163,9 @@ impl std::ops::AddAssign<&GearStats> for GearStats {
         self.vampire += rhs.vampire;
         self.reflection += rhs.reflection;
         self.soaking += rhs.soaking;
+        self.mana_steal += rhs.mana_steal;
+        self.suppression += rhs.suppression;
+        self.carry_weight += rhs.carry_weight;
     }
 }
 
@@ -166,6 +175,7 @@ pub struct GearItem {
     pub slot: String,
     pub item_id: i32,
     pub unique_id: i32,
+    pub item_type: u8,
     pub full_name: String,
     pub base_name: String,
     pub enchants: String,
@@ -179,6 +189,7 @@ pub struct GearItem {
 
 #[derive(Clone, Debug, Default)]
 struct CachedGearMeta {
+    item_type: u8,
     full_name: String,
     base_name: String,
     enchants: String,
@@ -252,6 +263,7 @@ pub struct InventoryItem {
     pub grid_y: i32,
     pub item_id: i32,
     pub unique_id: i32,
+    pub item_type: u8,
     pub qty: usize,
     pub base_name: String,
     pub enchants: String,
@@ -1097,6 +1109,7 @@ impl DarkSwordsReader {
                         grid_y,
                         item_id,
                         unique_id,
+                        item_type: meta.item_type,
                         qty,
                         base_name: meta.base_name.clone(),
                         enchants: meta.enchants.clone(),
@@ -1113,6 +1126,7 @@ impl DarkSwordsReader {
                         grid_y,
                         item_id,
                         unique_id,
+                        item_type: 0,
                         qty,
                         base_name: format!("Item #{item_id}"),
                         enchants: String::new(),
@@ -1200,6 +1214,7 @@ impl DarkSwordsReader {
             .unwrap_or_default();
         let (clean_first, _) = Self::split_item_text(&raw_text);
         let (base_name, enchants, is_artifact) = split_gear_name(&clean_first);
+        let item_type = self.read_mem(ip + 0x10, 1).first().copied().unwrap_or(0);
         let item_level = self.read_u16(ip + 0x11) as i32;
         let max_durability = self.read_u16(ip + 0x22) as i32;
         let weight = self.read_i32(ip + 0x26).clamp(0, 9999);
@@ -1231,8 +1246,12 @@ impl DarkSwordsReader {
         let vampire = clamp_stat(self.read_i32(ip + 0x92));
         let reflection = clamp_stat(self.read_i32(ip + 0x96));
         let soaking = clamp_stat(self.read_i32(ip + 0x9A));
+        let mana_steal = clamp_stat(self.read_i32(ip + 0x9E));
+        let suppression = clamp_stat(self.read_i32(ip + 0xA2));
+        let carry_weight = clamp_stat(self.read_i32(ip + 0xA6));
 
         CachedGearMeta {
+            item_type,
             full_name: clean_first,
             base_name,
             enchants,
@@ -1263,6 +1282,9 @@ impl DarkSwordsReader {
                 vampire,
                 reflection,
                 soaking,
+                mana_steal,
+                suppression,
+                carry_weight,
             },
         }
     }
@@ -1433,6 +1455,7 @@ impl DarkSwordsReader {
                         slot,
                         item_id,
                         unique_id,
+                        item_type: meta.item_type,
                         full_name: meta.full_name.clone(),
                         base_name: meta.base_name.clone(),
                         enchants: meta.enchants.clone(),
@@ -1449,6 +1472,7 @@ impl DarkSwordsReader {
                         slot,
                         item_id,
                         unique_id,
+                        item_type: 0,
                         full_name: format!("Item #{item_id}"),
                         base_name: format!("Item #{item_id}"),
                         enchants: String::new(),

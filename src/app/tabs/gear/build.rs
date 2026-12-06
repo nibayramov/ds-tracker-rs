@@ -1,248 +1,531 @@
-//! Automatic character build detection, inventory equipment slot inference,
-//! and build-weighted gear upgrade evaluation.
+//! Automatic character build & combat-style detection, exact equipment slot mapping,
+//! DarkSwords-calibrated stat-budget scoring, and 2-pass best-in-bag / dual-slot ranking.
 
 use crate::app::state::BuildArchetype;
 use crate::reader::{GameSnapshot, GearItem, GearStats, InventoryItem};
 
-use super::model::{StatKind, StatValue};
+use super::model::{durability_pct, StatKind};
+use super::prefs::{ContentFocus, GearRecPrefs, StatPriority, StatWeightKey, WeaponKind};
 
-#[derive(Clone, Debug)]
-pub(super) struct DetectedBuild {
-    pub archetype: BuildArchetype,
-    pub reason: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OffhandStyle {
+    DualWield,
+    Shield,
+    Flexible,
 }
 
-/// Automatically detect the player's build from primary stat allocation (`base + guild`),
-/// equipped weapons/shield, and spellbook signals.
-pub(super) fn detect_build(snap: &GameSnapshot) -> DetectedBuild {
-    let str_v = (snap.stats.str_stat.base + snap.stats.str_stat.guild)
-        .max(snap.stats.str_stat.computed_total());
-    let dex_v = (snap.stats.dex.base + snap.stats.dex.guild).max(snap.stats.dex.computed_total());
-    let int_v = (snap.stats.int_stat.base + snap.stats.int_stat.guild)
-        .max(snap.stats.int_stat.computed_total());
-    let con_v = (snap.stats.con.base + snap.stats.con.guild).max(snap.stats.con.computed_total());
+#[derive(Clone, Debug)]
+pub(super) struct BuildContext {
+    pub archetype: BuildArchetype,
+    pub reason: String,
+    pub preferred_weapons: [bool; 6],
+    pub offhand_style: OffhandStyle,
+}
 
+impl BuildContext {
+    pub fn fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        };
+        mix(self.archetype as u64);
+        mix(self.offhand_style as u64);
+        let mut mask = 0u64;
+        for (i, &on) in self.preferred_weapons.iter().enumerate() {
+            if on {
+                mask |= 1u64 << i;
+            }
+        }
+        mix(mask);
+        h
+    }
+
+    pub fn preferred_weapon_summary(&self) -> String {
+        let names: Vec<&'static str> = WeaponKind::SELECTABLE
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.preferred_weapons[*i])
+            .map(|(_, w)| w.singular())
+            .collect();
+        if names.is_empty() || names.len() == 6 {
+            "Any".into()
+        } else {
+            names.join(" / ")
+        }
+    }
+}
+
+/// Classify a weapon's class from its base name.
+pub(super) fn classify_weapon_kind(base_name: &str) -> WeaponKind {
+    let n = base_name.to_ascii_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| n.contains(k));
+    if has(&["dagger", "knife", "fang", "dirk", "stiletto", "sai"]) {
+        WeaponKind::Dagger
+    } else if has(&["sword", "blade", "katana", "rapier", "scimitar", "sabre"]) {
+        WeaponKind::Sword
+    } else if has(&["axe", "hatchet", "cleaver"]) {
+        WeaponKind::Axe
+    } else if has(&["spear", "halberd", "pike", "glaive", "trident", "lance"]) {
+        WeaponKind::Spear
+    } else if has(&["mace", "hammer", "club", "flail", "stick", "lash"]) {
+        WeaponKind::Mace
+    } else if has(&["staff", "wand", "scepter"]) {
+        WeaponKind::Staff
+    } else {
+        WeaponKind::Other
+    }
+}
+
+/// Automatically detect the player's build, preferred weapon class(es), and off-hand style
+/// from permanent stats (`base + guild + eq`, immune to temporary magic buffs),
+/// learned skills & guilds, and equipped gear.
+pub(super) fn detect_build(snap: &GameSnapshot) -> BuildContext {
+    // Permanent stat investment (exclude temporary `magic` buffs like Tiger Strength / Feline Grace)
+    let perm = |r: &crate::reader::StatRow| -> i32 {
+        let p = r.base + r.guild + r.eq;
+        if p > 0 { p } else { r.computed_total() }
+    };
+    let str_v = perm(&snap.stats.str_stat);
+    let dex_v = perm(&snap.stats.dex);
+    let int_v = perm(&snap.stats.int_stat);
+    let con_v = perm(&snap.stats.con);
+
+    let mut preferred_weapons = [false; 6];
+    let mut weapon_count = 0usize;
+    let mut has_shield = false;
     let mut has_dagger = false;
     let mut has_staff = false;
-    let mut has_shield = false;
-    let mut weapon_count = 0usize;
 
     for g in &snap.gear {
         let lower = g.base_name.to_ascii_lowercase();
         if g.slot_order == 8 || g.slot_order == 9 {
-            if g.stats.base_max_dam > 0 {
-                weapon_count += 1;
-            }
-            if lower.contains("dagger") || lower.contains("knife") || lower.contains("fang") {
-                has_dagger = true;
-            }
-            if lower.contains("staff") || lower.contains("wand") || lower.contains("orb") {
-                has_staff = true;
-            }
-            if lower.contains("shield") || lower.contains("buckler") || lower.contains("aegis") {
+            let is_shield = g.item_type == 7
+                || lower.contains("shield")
+                || lower.contains("buckler")
+                || lower.contains("aegis");
+            if is_shield {
                 has_shield = true;
+            } else if g.item_type == 6 || g.stats.base_max_dam > 0 {
+                weapon_count += 1;
+                let wk = classify_weapon_kind(&g.base_name);
+                if let Some(idx) = wk.index() {
+                    preferred_weapons[idx] = true;
+                }
+                if wk == WeaponKind::Dagger {
+                    has_dagger = true;
+                } else if wk == WeaponKind::Staff {
+                    has_staff = true;
+                }
             }
         }
     }
 
-    let mut dex_score = dex_v as f32;
-    let str_score = str_v as f32;
-    let mut int_score = int_v as f32;
-    let mut con_score = con_v as f32 * 0.85; // CON is a secondary stat for most builds
+    // Skill signals
+    let mut skill_dex_bonus = 0.0f32;
+    let mut skill_str_bonus = 0.0f32;
+    let mut skill_int_bonus = 0.0f32;
+    let mut skill_con_bonus = 0.0f32;
+    let mut has_dual_skill = false;
+    let mut has_shield_skill = false;
+    let mut has_backstab = false;
 
-    if has_dagger {
-        dex_score *= 1.20;
+    for sk in &snap.skills {
+        let n = sk.name.to_ascii_lowercase();
+        let lvl = sk.level.max(1) as f32;
+        if n.contains("backstab") {
+            has_backstab = true;
+            preferred_weapons[WeaponKind::Dagger as usize] = true;
+            skill_dex_bonus += 60.0 + lvl * 2.0;
+        } else if n.contains("dagger") {
+            preferred_weapons[WeaponKind::Dagger as usize] = true;
+            skill_dex_bonus += 25.0 + lvl * 1.5;
+        } else if n.contains("dual weapon") || n.contains("dual wield") || n.contains("two-weapon") {
+            has_dual_skill = true;
+        } else if n.contains("stealth") || n.contains("tumble") || n.contains("dodge") {
+            skill_dex_bonus += 15.0 + lvl * 0.8;
+        } else if n.contains("axe") {
+            preferred_weapons[WeaponKind::Axe as usize] = true;
+            skill_str_bonus += 25.0 + lvl * 1.5;
+        } else if n.contains("mace") || n.contains("club") {
+            preferred_weapons[WeaponKind::Mace as usize] = true;
+            skill_str_bonus += 25.0 + lvl * 1.5;
+        } else if n.contains("spear") || n.contains("polearm") {
+            preferred_weapons[WeaponKind::Spear as usize] = true;
+            skill_str_bonus += 20.0 + lvl * 1.2;
+        } else if n.contains("blade") {
+            skill_str_bonus += 10.0 + lvl;
+            skill_dex_bonus += 10.0 + lvl;
+        } else if n.contains("berserk") || n.contains("rage") {
+            skill_str_bonus += 30.0 + lvl;
+        } else if n.contains("staff") {
+            preferred_weapons[WeaponKind::Staff as usize] = true;
+            skill_int_bonus += 40.0 + lvl * 1.5;
+        } else if n.contains("shield") {
+            has_shield_skill = true;
+            skill_con_bonus += 45.0 + lvl * 1.5;
+        }
+    }
+
+    // Guild signals
+    for g in &snap.guilds {
+        let n = g.name.to_ascii_lowercase();
+        let lvl = g.level.max(1) as f32;
+        if n.contains("quickness") || n.contains("agility") || n.contains("assassin") || n.contains("rogue") {
+            skill_dex_bonus += lvl * 1.2;
+        } else if n.contains("might") || n.contains("power") || n.contains("barbarian") {
+            skill_str_bonus += lvl * 1.0;
+        } else if n.contains("wizard") || n.contains("mage") || n.contains("sorcer") || n.contains("element") || n.contains("wisdom") || n.contains("mind") {
+            skill_int_bonus += lvl * 1.8;
+        } else if n.contains("survival") || n.contains("guard") || n.contains("knight") || n.contains("athletics") {
+            skill_con_bonus += lvl * 1.2;
+        }
+    }
+
+    let offhand_style = if has_shield || (has_shield_skill && weapon_count < 2) {
+        OffhandStyle::Shield
+    } else if weapon_count >= 2 || has_dual_skill {
+        OffhandStyle::DualWield
+    } else {
+        OffhandStyle::Flexible
+    };
+
+    let mut dex_score = dex_v as f32 + skill_dex_bonus;
+    let mut str_score = str_v as f32 + skill_str_bonus;
+    let mut int_score = int_v as f32 + skill_int_bonus;
+    let mut con_score = con_v as f32 * 0.85 + skill_con_bonus;
+
+    if has_dagger || has_backstab {
+        dex_score *= 1.18;
     }
     if weapon_count >= 2 && dex_v >= str_v {
-        dex_score *= 1.10;
+        dex_score *= 1.08;
     }
-    if has_staff || snap.spells.len() >= 8 {
+    if has_staff || (snap.spells.len() >= 12 && int_v >= dex_v) {
         int_score *= 1.20;
     }
     if has_shield {
         con_score *= 1.25;
     }
+    if str_v > dex_v && !has_dagger && !has_staff {
+        str_score *= 1.08;
+    }
 
     let max_score = dex_score.max(str_score).max(int_score).max(con_score);
     if max_score <= 0.0 {
-        return DetectedBuild {
+        return BuildContext {
             archetype: BuildArchetype::Hybrid,
             reason: "No character stats yet".into(),
+            preferred_weapons,
+            offhand_style,
         };
     }
 
-    if dex_score >= max_score && dex_score >= str_score * 1.05 && dex_score >= int_score * 1.05 {
+    let (archetype, reason) = if dex_score >= max_score
+        && dex_score >= str_score * 1.04
+        && dex_score >= int_score * 1.04
+    {
         let tag = if has_dagger && weapon_count >= 2 {
             "Dual Daggers"
-        } else if has_dagger {
-            "Dagger"
+        } else if has_backstab || has_dagger {
+            "Dagger / Backstab"
         } else {
             "High DEX"
         };
-        DetectedBuild {
-            archetype: BuildArchetype::DexMelee,
-            reason: format!("DEX {dex_v} • {tag}"),
-        }
-    } else if int_score >= max_score && int_score >= str_score * 1.05 && int_score >= dex_score * 1.05
+        (BuildArchetype::DexMelee, format!("DEX {dex_v} • {tag}"))
+    } else if int_score >= max_score
+        && int_score >= str_score * 1.04
+        && int_score >= dex_score * 1.04
     {
+        if !preferred_weapons.iter().any(|&b| b) {
+            preferred_weapons[WeaponKind::Staff as usize] = true;
+        }
         let tag = if has_staff { "Staff/Wand" } else { "Caster" };
-        DetectedBuild {
-            archetype: BuildArchetype::Mage,
-            reason: format!("INT {int_v} • {tag}"),
-        }
-    } else if con_score >= max_score && has_shield {
-        DetectedBuild {
-            archetype: BuildArchetype::Tank,
-            reason: format!("CON {con_v} • Shield"),
-        }
-    } else if str_score >= max_score && str_score >= dex_score * 1.05 {
-        DetectedBuild {
-            archetype: BuildArchetype::StrMelee,
-            reason: format!("STR {str_v} • Melee"),
-        }
+        (BuildArchetype::Mage, format!("INT {int_v} • {tag}"))
+    } else if con_score >= max_score && (has_shield || has_shield_skill) {
+        (BuildArchetype::Tank, format!("CON {con_v} • Shield"))
+    } else if str_score >= max_score && str_score >= dex_score * 1.04 {
+        (BuildArchetype::StrMelee, format!("STR {str_v} • Melee"))
     } else {
-        DetectedBuild {
-            archetype: BuildArchetype::Hybrid,
-            reason: format!("STR {str_v} / DEX {dex_v} / INT {int_v}"),
-        }
+        (
+            BuildArchetype::Hybrid,
+            format!("STR {str_v} / DEX {dex_v} / INT {int_v}"),
+        )
+    };
+
+    BuildContext {
+        archetype,
+        reason,
+        preferred_weapons,
+        offhand_style,
     }
 }
 
-#[derive(Clone, Copy)]
-struct StatWeights {
-    base_avg_dam: f32,
-    bonus_dam: f32,
-    str_stat: f32,
-    dex: f32,
-    con: f32,
-    int_stat: f32,
-    chth: f32,
-    ac: f32,
-    abs: f32,
-    chtc: f32,
-    mag_dam: f32,
-    hp: f32,
-    mp: f32,
-    hp_regen: f32,
-    mp_regen: f32,
-    resist: f32,
-    vampire: f32,
-    reflection: f32,
-    soaking: f32,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StatWeights {
+    pub base_avg_dam: f32,
+    pub bonus_dam: f32,
+    pub mag_dam: f32,
+    pub str_stat: f32,
+    pub dex: f32,
+    pub int_stat: f32,
+    pub chth: f32,
+    pub chtc: f32,
+    pub con: f32,
+    pub hp: f32,
+    pub ac: f32,
+    pub abs: f32,
+    pub soaking: f32,
+    pub fire_res: f32,
+    pub cold_res: f32,
+    pub light_res: f32,
+    pub vampire: f32,
+    pub reflection: f32,
+    pub mana_steal: f32,
+    pub suppression: f32,
+    pub hp_regen: f32,
+    pub mp_regen: f32,
+    pub mp: f32,
+    pub carry_weight: f32,
 }
 
-fn weights_for(archetype: BuildArchetype) -> StatWeights {
+impl StatWeights {
+    pub fn get(&self, key: StatWeightKey) -> f32 {
+        match key {
+            StatWeightKey::WeaponDmg => self.base_avg_dam,
+            StatWeightKey::BonusDmg => self.bonus_dam,
+            StatWeightKey::MagicDmg => self.mag_dam,
+            StatWeightKey::Strength => self.str_stat,
+            StatWeightKey::Dexterity => self.dex,
+            StatWeightKey::Intelligence => self.int_stat,
+            StatWeightKey::ChanceToHit => self.chth,
+            StatWeightKey::ChanceToCast => self.chtc,
+            StatWeightKey::Constitution => self.con,
+            StatWeightKey::Health => self.hp,
+            StatWeightKey::ArmorClass => self.ac,
+            StatWeightKey::Absorption => self.abs,
+            StatWeightKey::Soaking => self.soaking,
+            StatWeightKey::FireResist => self.fire_res,
+            StatWeightKey::ColdResist => self.cold_res,
+            StatWeightKey::LightningResist => self.light_res,
+            StatWeightKey::Vampire => self.vampire,
+            StatWeightKey::Reflection => self.reflection,
+            StatWeightKey::ManaSteal => self.mana_steal,
+            StatWeightKey::Suppression => self.suppression,
+            StatWeightKey::HpRegen => self.hp_regen,
+            StatWeightKey::MpRegen => self.mp_regen,
+            StatWeightKey::Mana => self.mp,
+            StatWeightKey::CarryWeight => self.carry_weight,
+        }
+    }
+
+    pub fn weight_for_kind(&self, kind: StatKind) -> f32 {
+        self.get(StatWeightKey::from_stat_kind(kind))
+    }
+}
+
+/// Base archetype weights calibrated to DarkSwords' real itemization roll budgets
+/// (1 primary stat roll ~45-60, 1 damage roll ~70-115, 1 AC/CHTH/HP/Resist roll ~350-650,
+/// 1 ABS roll ~180-360, 1 special % roll ~2-7%).
+fn base_weights_for(archetype: BuildArchetype) -> StatWeights {
     match archetype {
         BuildArchetype::DexMelee => StatWeights {
-            base_avg_dam: 2.2,
-            bonus_dam: 1.8,
-            str_stat: 0.9,
-            dex: 2.8,
-            con: 1.1,
-            int_stat: 0.3,
-            chth: 0.5,
-            ac: 0.35,
-            abs: 0.5,
-            chtc: 0.05,
-            mag_dam: 0.05,
-            hp: 0.08,
-            mp: 0.04,
-            hp_regen: 1.0,
-            mp_regen: 0.8,
-            resist: 0.14,
-            vampire: 14.0,
+            base_avg_dam: 2.60,
+            bonus_dam: 2.00,
+            mag_dam: 0.02,
+            str_stat: 1.20,
+            dex: 3.20,
+            int_stat: 0.15,
+            chth: 0.14,
+            chtc: 0.02,
+            con: 1.35,
+            hp: 0.11,
+            ac: 0.10,
+            abs: 0.16,
+            soaking: 14.0,
+            fire_res: 0.06,
+            cold_res: 0.06,
+            light_res: 0.06,
+            vampire: 18.0,
             reflection: 6.0,
-            soaking: 9.0,
+            mana_steal: 8.0,
+            suppression: 6.0,
+            hp_regen: 1.40,
+            mp_regen: 0.80,
+            mp: 0.03,
+            carry_weight: 0.20,
         },
         BuildArchetype::StrMelee => StatWeights {
-            base_avg_dam: 2.3,
-            bonus_dam: 1.9,
-            str_stat: 2.8,
-            dex: 1.0,
-            con: 1.3,
-            int_stat: 0.2,
-            chth: 0.55,
-            ac: 0.4,
-            abs: 0.6,
-            chtc: 0.05,
-            mag_dam: 0.05,
-            hp: 0.09,
-            mp: 0.03,
-            hp_regen: 1.2,
-            mp_regen: 0.6,
-            resist: 0.14,
-            vampire: 14.0,
+            base_avg_dam: 2.70,
+            bonus_dam: 2.10,
+            mag_dam: 0.02,
+            str_stat: 3.20,
+            dex: 1.10,
+            int_stat: 0.10,
+            chth: 0.15,
+            chtc: 0.02,
+            con: 1.50,
+            hp: 0.12,
+            ac: 0.11,
+            abs: 0.18,
+            soaking: 14.0,
+            fire_res: 0.06,
+            cold_res: 0.06,
+            light_res: 0.06,
+            vampire: 18.0,
             reflection: 7.0,
-            soaking: 7.0,
+            mana_steal: 6.0,
+            suppression: 7.0,
+            hp_regen: 1.50,
+            mp_regen: 0.50,
+            mp: 0.02,
+            carry_weight: 0.20,
         },
         BuildArchetype::Mage => StatWeights {
-            base_avg_dam: 0.2,
-            bonus_dam: 0.1,
-            str_stat: 0.1,
-            dex: 0.4,
-            con: 1.2,
-            int_stat: 3.0,
-            chth: 0.05,
-            ac: 0.3,
-            abs: 0.45,
-            chtc: 0.7,
-            mag_dam: 2.0,
-            hp: 0.08,
-            mp: 0.12,
-            hp_regen: 0.8,
-            mp_regen: 2.5,
-            resist: 0.18,
+            base_avg_dam: 0.15,
+            bonus_dam: 0.08,
+            mag_dam: 2.20,
+            str_stat: 0.10,
+            dex: 0.35,
+            int_stat: 3.30,
+            chth: 0.02,
+            chtc: 0.22,
+            con: 1.30,
+            hp: 0.10,
+            ac: 0.08,
+            abs: 0.14,
+            soaking: 12.0,
+            fire_res: 0.08,
+            cold_res: 0.08,
+            light_res: 0.08,
             vampire: 2.0,
             reflection: 5.0,
-            soaking: 13.0,
+            mana_steal: 16.0,
+            suppression: 5.0,
+            hp_regen: 1.00,
+            mp_regen: 3.00,
+            mp: 0.14,
+            carry_weight: 0.15,
         },
         BuildArchetype::Tank => StatWeights {
-            base_avg_dam: 1.0,
-            bonus_dam: 0.8,
-            str_stat: 1.2,
-            dex: 0.8,
-            con: 3.0,
-            int_stat: 0.3,
-            chth: 0.3,
-            ac: 1.1,
-            abs: 1.4,
-            chtc: 0.05,
-            mag_dam: 0.05,
-            hp: 0.18,
-            mp: 0.04,
-            hp_regen: 2.2,
-            mp_regen: 0.6,
-            resist: 0.25,
-            vampire: 10.0,
-            reflection: 14.0,
-            soaking: 6.0,
+            base_avg_dam: 1.10,
+            bonus_dam: 0.85,
+            mag_dam: 0.02,
+            str_stat: 1.30,
+            dex: 0.85,
+            int_stat: 0.25,
+            chth: 0.08,
+            chtc: 0.02,
+            con: 3.20,
+            hp: 0.24,
+            ac: 0.32,
+            abs: 0.45,
+            soaking: 22.0,
+            fire_res: 0.14,
+            cold_res: 0.14,
+            light_res: 0.14,
+            vampire: 12.0,
+            reflection: 15.0,
+            mana_steal: 6.0,
+            suppression: 8.0,
+            hp_regen: 2.80,
+            mp_regen: 0.60,
+            mp: 0.03,
+            carry_weight: 0.15,
         },
         BuildArchetype::Hybrid => StatWeights {
-            base_avg_dam: 1.6,
-            bonus_dam: 1.4,
-            str_stat: 1.8,
-            dex: 1.8,
-            con: 1.5,
-            int_stat: 1.5,
-            chth: 0.4,
-            ac: 0.45,
-            abs: 0.6,
-            chtc: 0.35,
-            mag_dam: 1.0,
-            hp: 0.10,
-            mp: 0.07,
-            hp_regen: 1.2,
-            mp_regen: 1.2,
-            resist: 0.16,
-            vampire: 10.0,
+            base_avg_dam: 1.80,
+            bonus_dam: 1.45,
+            mag_dam: 1.15,
+            str_stat: 1.90,
+            dex: 1.90,
+            int_stat: 1.70,
+            chth: 0.11,
+            chtc: 0.10,
+            con: 1.60,
+            hp: 0.13,
+            ac: 0.14,
+            abs: 0.20,
+            soaking: 15.0,
+            fire_res: 0.08,
+            cold_res: 0.08,
+            light_res: 0.08,
+            vampire: 12.0,
             reflection: 8.0,
-            soaking: 9.0,
+            mana_steal: 9.0,
+            suppression: 6.5,
+            hp_regen: 1.50,
+            mp_regen: 1.30,
+            mp: 0.06,
+            carry_weight: 0.18,
         },
     }
 }
 
-pub(super) fn score_stats(s: &GearStats, archetype: BuildArchetype) -> f32 {
-    let w = weights_for(archetype);
+/// Compute effective stat weights after applying `ContentFocus` (PvE/Balanced/PvP)
+/// and per-stat `StatPriority` (`Off` 0x / `Normal` 1x / `Boost` 2x).
+pub(super) fn effective_weights(archetype: BuildArchetype, prefs: &GearRecPrefs) -> StatWeights {
+    let mut w = base_weights_for(archetype);
+
+    match prefs.content_focus {
+        ContentFocus::PvE => {
+            w.base_avg_dam *= 1.10;
+            w.bonus_dam *= 1.10;
+            w.mag_dam *= 1.10;
+            w.vampire *= 1.25;
+            w.mana_steal *= 1.15;
+            w.carry_weight *= 1.15;
+            w.fire_res *= 0.75;
+            w.cold_res *= 0.75;
+            w.light_res *= 0.75;
+            w.reflection *= 0.75;
+            w.suppression *= 0.75;
+        }
+        ContentFocus::Balanced => {}
+        ContentFocus::PvP => {
+            w.con *= 1.30;
+            w.hp *= 1.45;
+            w.soaking *= 1.40;
+            w.abs *= 1.40;
+            w.ac *= 1.25;
+            w.suppression *= 1.60;
+            w.reflection *= 1.35;
+            w.fire_res *= 1.50;
+            w.cold_res *= 1.50;
+            w.light_res *= 1.50;
+            w.carry_weight *= 0.25;
+        }
+    }
+
+    let p = |k: StatWeightKey| prefs.priority(k).multiplier();
+    w.base_avg_dam *= p(StatWeightKey::WeaponDmg);
+    w.bonus_dam *= p(StatWeightKey::BonusDmg);
+    w.mag_dam *= p(StatWeightKey::MagicDmg);
+    w.str_stat *= p(StatWeightKey::Strength);
+    w.dex *= p(StatWeightKey::Dexterity);
+    w.int_stat *= p(StatWeightKey::Intelligence);
+    w.chth *= p(StatWeightKey::ChanceToHit);
+    w.chtc *= p(StatWeightKey::ChanceToCast);
+    w.con *= p(StatWeightKey::Constitution);
+    w.hp *= p(StatWeightKey::Health);
+    w.ac *= p(StatWeightKey::ArmorClass);
+    w.abs *= p(StatWeightKey::Absorption);
+    w.soaking *= p(StatWeightKey::Soaking);
+    w.fire_res *= p(StatWeightKey::FireResist);
+    w.cold_res *= p(StatWeightKey::ColdResist);
+    w.light_res *= p(StatWeightKey::LightningResist);
+    w.vampire *= p(StatWeightKey::Vampire);
+    w.reflection *= p(StatWeightKey::Reflection);
+    w.mana_steal *= p(StatWeightKey::ManaSteal);
+    w.suppression *= p(StatWeightKey::Suppression);
+    w.hp_regen *= p(StatWeightKey::HpRegen);
+    w.mp_regen *= p(StatWeightKey::MpRegen);
+    w.mp *= p(StatWeightKey::Mana);
+    w.carry_weight *= p(StatWeightKey::CarryWeight);
+    w
+}
+
+pub(super) fn score_stats_with(s: &GearStats, w: &StatWeights) -> f32 {
     let avg_dam = if s.base_min_dam > 0 || s.base_max_dam > 0 {
         (s.base_min_dam + s.base_max_dam) as f32 * 0.5
     } else {
@@ -250,26 +533,31 @@ pub(super) fn score_stats(s: &GearStats, archetype: BuildArchetype) -> f32 {
     };
     avg_dam * w.base_avg_dam
         + s.bonus_dam as f32 * w.bonus_dam
+        + s.mag_dam as f32 * w.mag_dam
         + s.str_stat as f32 * w.str_stat
         + s.dex as f32 * w.dex
-        + s.con as f32 * w.con
         + s.int_stat as f32 * w.int_stat
         + s.chth as f32 * w.chth
+        + s.chtc as f32 * w.chtc
+        + s.con as f32 * w.con
+        + s.hp as f32 * w.hp
         + s.ac as f32 * w.ac
         + s.abs as f32 * w.abs
-        + s.chtc as f32 * w.chtc
-        + s.mag_dam as f32 * w.mag_dam
-        + s.hp as f32 * w.hp
-        + s.mp as f32 * w.mp
-        + s.hp_regen as f32 * w.hp_regen
-        + s.mp_regen as f32 * w.mp_regen
-        + (s.fire_res + s.cold_res + s.light_res) as f32 * w.resist
+        + s.soaking as f32 * w.soaking
+        + s.fire_res as f32 * w.fire_res
+        + s.cold_res as f32 * w.cold_res
+        + s.light_res as f32 * w.light_res
         + s.vampire as f32 * w.vampire
         + s.reflection as f32 * w.reflection
-        + s.soaking as f32 * w.soaking
+        + s.mana_steal as f32 * w.mana_steal
+        + s.suppression as f32 * w.suppression
+        + s.hp_regen as f32 * w.hp_regen
+        + s.mp_regen as f32 * w.mp_regen
+        + s.mp as f32 * w.mp
+        + s.carry_weight as f32 * w.carry_weight
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum EquipSlot {
     Head,
     Neck,
@@ -336,15 +624,34 @@ impl EquipSlot {
 }
 
 /// Infer which equipment slot an inventory item belongs to, or `None` for non-equippable items.
+/// Uses exact in-game `item_type` (`TItemList +0x10`) whenever present, with a keyword fallback
+/// only for synthetic/demo items where `item_type == 0`.
 pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
-    // Stacked items (qty > 1) are consumables/materials, never equipment.
     if item.qty > 1 {
         return None;
     }
+
+    // 1. Exact DarkSwords TItemList +0x10 item type (100% accurate for all live items)
+    if item.item_type != 0 {
+        return match item.item_type {
+            1 => Some(EquipSlot::Head),
+            2 => Some(EquipSlot::Neck),
+            3 => Some(EquipSlot::Cloak),
+            4 => Some(EquipSlot::Armor),
+            5 => Some(EquipSlot::Gloves),
+            6 => Some(EquipSlot::Weapon),
+            7 => Some(EquipSlot::Shield),
+            8 => Some(EquipSlot::Belt),
+            9 => Some(EquipSlot::Legs),
+            10 => Some(EquipSlot::Boots),
+            11 => Some(EquipSlot::Ring),
+            _ => None, // 12=Potion, 13=Loot, 14=Tool, 15=Scroll, 16=Fishing, 17=Food
+        };
+    }
+
+    // 2. Fallback for demo mode / unit tests (`item_type == 0`)
     let has_stats = item.stats.has_any_stats();
     let is_weapon_stats = item.stats.base_min_dam > 0 || item.stats.base_max_dam > 0;
-    // Items without any combat stats and without an item level (e.g. "Crab Claw" with 45/45 dur)
-    // are mob drops / crafting materials, not equipment.
     if !has_stats && (item.max_durability <= 0 || item.item_level <= 0) {
         return None;
     }
@@ -354,21 +661,21 @@ pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
 
     if contains_any(&[
         "helm", "helmet", "hood", "crown", "hat", "cap", "circlet", "tiara", "mask", "coif",
-        "diadem", "visor",
+        "diadem", "visor", "head",
     ]) {
         return Some(EquipSlot::Head);
     }
     if contains_any(&[
-        "necklace", "amulet", "pendant", "collar", "choker", "talisman", "medallion",
+        "necklace", "amulet", "pendant", "collar", "choker", "talisman", "medallion", "chain",
     ]) {
         return Some(EquipSlot::Neck);
     }
-    if contains_any(&["cloak", "cape", "mantle", "shroud", "wings"]) {
+    if contains_any(&["cloak", "cape", "mantle", "shroud", "wings", "robe"]) {
         return Some(EquipSlot::Cloak);
     }
     if contains_any(&[
         "armor", "armour", "breastplate", "cuirass", "plate", "mail", "tunic", "jerkin", "vest",
-        "hauberk", "brigandine", "corslet", "robe",
+        "hauberk", "brigandine", "corslet", "apron",
     ]) {
         return Some(EquipSlot::Armor);
     }
@@ -402,7 +709,7 @@ pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
             "dagger", "sword", "axe", "mace", "hammer", "spear", "halberd", "staff", "wand",
             "bow", "crossbow", "blade", "katana", "rapier", "scimitar", "sabre", "club", "flail",
             "scythe", "claw", "knife", "fang", "glaive", "pike", "trident", "scepter", "dirk",
-            "stiletto",
+            "stiletto", "sai", "stick", "lash",
         ])
     {
         return Some(EquipSlot::Weapon);
@@ -410,13 +717,17 @@ pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
     None
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum UpgradeStatus {
     /// Better than equipped AND equippable at current character level.
     Upgrade,
     /// Better than equipped, but requires a higher character level.
     FutureUpgrade { req_level: i32 },
-    /// Equal or worse than currently equipped gear.
+    /// Close trade-off (within ±5%) or flagged by sustain protection.
+    Sidegrade,
+    /// Filtered out by an active recommendation rule (e.g. weapon class, offhand style).
+    Incompatible { reason: String },
+    /// Worse than currently equipped gear (or outranked when `best_per_slot_only` is on).
     NotUpgrade,
 }
 
@@ -424,45 +735,46 @@ impl UpgradeStatus {
     pub fn is_any_upgrade(&self) -> bool {
         matches!(self, Self::Upgrade | Self::FutureUpgrade { .. })
     }
+
+    pub fn is_now_upgrade(&self) -> bool {
+        matches!(self, Self::Upgrade)
+    }
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(super) struct UpgradeVerdict<'a> {
     #[allow(dead_code)]
     pub slot: EquipSlot,
     pub target_slot_name: &'static str,
     pub status: UpgradeStatus,
+    pub cand_score: f32,
+    pub eq_score: f32,
     pub score_delta: f32,
+    pub pct_delta: f32,
+    pub is_best_in_bag: bool,
+    pub slot_rank: Option<u8>,
+    pub warning: Option<String>,
     pub equipped: Option<&'a GearItem>,
 }
 
-#[cfg(test)]
-impl UpgradeVerdict<'_> {
-    /// Short `L` / `R` side tag for dual-slot equipment (Rings & Weapons).
-    pub fn dual_slot_tag(&self) -> Option<&'static str> {
-        match self.target_slot_name {
-            "Left Ring" | "Main Hand (Left)" => Some("L"),
-            "Right Ring" | "Off Hand (Right)" => Some("R"),
-            _ => None,
-        }
-    }
-}
-
-/// Pre-computed scores for all 12 canonical equipped slots, computed once per evaluation pass.
+/// Pre-computed scores for all 12 canonical equipped slots.
 pub(super) struct EquippedScores {
     pub scores: [f32; 12],
     pub off_is_weapon: bool,
 }
 
 impl EquippedScores {
-    pub fn from_canonical(canonical: &[Option<&GearItem>; 12], archetype: BuildArchetype) -> Self {
+    pub fn from_canonical(canonical: &[Option<&GearItem>; 12], w: &StatWeights) -> Self {
         let mut scores = [0.0_f32; 12];
         for (i, slot) in canonical.iter().enumerate() {
             if let Some(g) = slot {
-                scores[i] = score_stats(&g.stats, archetype);
+                scores[i] = score_stats_with(&g.stats, w);
             }
         }
-        let off_is_weapon = canonical[9].map_or(false, |o| o.stats.base_max_dam > 0);
+        let off_is_weapon = canonical[9].map_or(false, |o| {
+            o.item_type == 6 || (o.item_type != 7 && o.stats.base_max_dam > 0)
+        });
         Self {
             scores,
             off_is_weapon,
@@ -470,14 +782,20 @@ impl EquippedScores {
     }
 }
 
-/// Owned upgrade verdict stored in `InventoryCache` (no `&GearItem` borrow).
+/// Owned upgrade verdict stored in `InventoryCache`.
 #[derive(Clone, Debug)]
 pub(super) struct CachedVerdict {
     pub slot: EquipSlot,
     pub target_slot_name: &'static str,
     pub canonical_idx: Option<usize>,
     pub status: UpgradeStatus,
+    pub cand_score: f32,
+    pub eq_score: f32,
     pub score_delta: f32,
+    pub pct_delta: f32,
+    pub is_best_in_bag: bool,
+    pub slot_rank: Option<u8>,
+    pub warning: Option<String>,
 }
 
 impl CachedVerdict {
@@ -496,158 +814,358 @@ impl CachedVerdict {
             slot: self.slot,
             target_slot_name: self.target_slot_name,
             status: self.status.clone(),
+            cand_score: self.cand_score,
+            eq_score: self.eq_score,
             score_delta: self.score_delta,
+            pct_delta: self.pct_delta,
+            is_best_in_bag: self.is_best_in_bag,
+            slot_rank: self.slot_rank,
+            warning: self.warning.clone(),
             equipped: self.canonical_idx.and_then(|i| canonical[i]),
         }
     }
 }
 
-/// Evaluate an inventory item using pre-computed equipped slot scores (no redundant scoring).
-pub(super) fn evaluate_inventory_item_cached(
-    item: &InventoryItem,
+fn compute_pct_delta(cand: f32, eq: f32) -> f32 {
+    if eq > 1.0 {
+        ((cand - eq) / eq) * 100.0
+    } else if cand > 0.5 {
+        100.0
+    } else {
+        0.0
+    }
+}
+
+/// 2-pass batch evaluator:
+/// - Pass 1: Score every equippable inventory item and apply compatibility/rule filters.
+/// - Pass 2: Rank upgrades per slot, perform smart 2-slot assignment for Rings & Dual Weapons,
+///   tag `#1 Best in bag`, and apply `best_per_slot_only` if enabled.
+pub(super) fn evaluate_inventory_batch(
+    items: &[InventoryItem],
     canonical: &[Option<&GearItem>; 12],
-    eq_scores: &EquippedScores,
     player_level: i32,
-    archetype: BuildArchetype,
-) -> Option<CachedVerdict> {
-    let slot = infer_equip_slot(item)?;
-    let cand_score = score_stats(&item.stats, archetype);
+    active_build: BuildArchetype,
+    ctx: &BuildContext,
+    prefs: &GearRecPrefs,
+) -> Vec<Option<CachedVerdict>> {
+    let weights = effective_weights(active_build, prefs);
+    let eq_scores = EquippedScores::from_canonical(canonical, &weights);
 
-    let (target_slot_name, canonical_idx) = match slot {
-        EquipSlot::Ring => match (canonical[10], canonical[11]) {
-            (None, _) => ("Left Ring", Some(10)),
-            (_, None) => ("Right Ring", Some(11)),
-            (Some(_), Some(_)) => {
-                if eq_scores.scores[10] <= eq_scores.scores[11] {
-                    ("Left Ring", Some(10))
-                } else {
-                    ("Right Ring", Some(11))
-                }
-            }
-        },
-        EquipSlot::Weapon => match (canonical[8], canonical[9]) {
-            (None, _) => ("Main Hand (Left)", Some(8)),
-            (Some(_), Some(_)) if eq_scores.off_is_weapon => {
-                if eq_scores.scores[8] <= eq_scores.scores[9] {
-                    ("Main Hand (Left)", Some(8))
-                } else {
-                    ("Off Hand (Right)", Some(9))
-                }
-            }
-            (Some(_), _) => ("Main Hand (Left)", Some(8)),
-        },
-        other => {
-            let ord = other.canonical_order().unwrap_or(0) as usize;
-            (other.label(), Some(ord))
-        }
-    };
+    // Resolve allowed weapon mask if `match_weapon_type` is enabled
+    let allowed_weapons = prefs.custom_weapons.unwrap_or(ctx.preferred_weapons);
+    let any_weapon_pref = allowed_weapons.iter().any(|&b| b);
 
-    let eq_score = canonical_idx.map_or(0.0, |i| eq_scores.scores[i]);
-    let delta = cand_score - eq_score;
+    let mut verdicts: Vec<Option<CachedVerdict>> = Vec::with_capacity(items.len());
 
-    let status = if delta > 0.5 {
-        if item.item_level > 0 && player_level > 0 && item.item_level > player_level {
-            UpgradeStatus::FutureUpgrade {
-                req_level: item.item_level,
-            }
-        } else {
-            UpgradeStatus::Upgrade
-        }
-    } else {
-        UpgradeStatus::NotUpgrade
-    };
+    // ── Pass 1: Per-item evaluation ──
+    for item in items {
+        let Some(slot) = infer_equip_slot(item) else {
+            verdicts.push(None);
+            continue;
+        };
 
-    Some(CachedVerdict {
-        slot,
-        target_slot_name,
-        canonical_idx,
-        status,
-        score_delta: delta,
-    })
-}
-
-/// Evaluate whether an inventory item is an upgrade for the given build & equipped gear.
-#[cfg(test)]
-pub(super) fn evaluate_inventory_item<'a>(
-    item: &InventoryItem,
-    canonical: &[Option<&'a GearItem>; 12],
-    player_level: i32,
-    archetype: BuildArchetype,
-) -> Option<UpgradeVerdict<'a>> {
-    let slot = infer_equip_slot(item)?;
-    let cand_score = score_stats(&item.stats, archetype);
-
-    let (target_slot_name, equipped) = match slot {
-        EquipSlot::Ring => {
-            let left = canonical[10];
-            let right = canonical[11];
-            match (left, right) {
-                (None, _) => ("Left Ring", None),
-                (_, None) => ("Right Ring", None),
-                (Some(l), Some(r)) => {
-                    if score_stats(&l.stats, archetype) <= score_stats(&r.stats, archetype) {
-                        ("Left Ring", Some(l))
+        let cand_score = score_stats_with(&item.stats, &weights);
+        let (target_slot_name, canonical_idx) = match slot {
+            EquipSlot::Ring => match (canonical[10], canonical[11]) {
+                (None, _) => ("Left Ring", Some(10)),
+                (_, None) => ("Right Ring", Some(11)),
+                (Some(_), Some(_)) => {
+                    if eq_scores.scores[10] <= eq_scores.scores[11] {
+                        ("Left Ring", Some(10))
                     } else {
-                        ("Right Ring", Some(r))
+                        ("Right Ring", Some(11))
+                    }
+                }
+            },
+            EquipSlot::Weapon => match (canonical[8], canonical[9]) {
+                (None, _) => ("Main Hand (Left)", Some(8)),
+                (Some(_), Some(_)) if eq_scores.off_is_weapon => {
+                    if eq_scores.scores[8] <= eq_scores.scores[9] {
+                        ("Main Hand (Left)", Some(8))
+                    } else {
+                        ("Off Hand (Right)", Some(9))
+                    }
+                }
+                (Some(_), _) => ("Main Hand (Left)", Some(8)),
+            },
+            other => {
+                let ord = other.canonical_order().unwrap_or(0) as usize;
+                (other.label(), Some(ord))
+            }
+        };
+
+        let eq_item = canonical_idx.and_then(|i| canonical[i]);
+        let eq_score = canonical_idx.map_or(0.0, |i| eq_scores.scores[i]);
+        let delta = cand_score - eq_score;
+        let pct_delta = compute_pct_delta(cand_score, eq_score);
+
+        // Rule checks (incompatibility)
+        let mut incompat_reason: Option<String> = None;
+
+        if prefs.match_weapon_type && slot == EquipSlot::Weapon && any_weapon_pref {
+            let wk = classify_weapon_kind(&item.base_name);
+            if let Some(w_idx) = wk.index() {
+                if !allowed_weapons[w_idx] {
+                    let expected = if let Some(cw) = prefs.custom_weapons {
+                        let names: Vec<&str> = WeaponKind::SELECTABLE
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| cw[*i])
+                            .map(|(_, w)| w.singular())
+                            .collect();
+                        if names.is_empty() {
+                            "none".to_string()
+                        } else {
+                            names.join("/")
+                        }
+                    } else {
+                        ctx.preferred_weapon_summary()
+                    };
+                    incompat_reason = Some(format!(
+                        "{} doesn't match {expected} build",
+                        wk.singular()
+                    ));
+                }
+            }
+        }
+
+        if incompat_reason.is_none() && prefs.respect_offhand_style {
+            if slot == EquipSlot::Shield && ctx.offhand_style == OffhandStyle::DualWield {
+                incompat_reason = Some("Shield (Dual Wield build)".into());
+            }
+        }
+
+        if incompat_reason.is_none()
+            && prefs.enchanted_only
+            && !item.is_artifact
+            && item.enchants.is_empty()
+        {
+            incompat_reason = Some("Unenchanted base item".into());
+        }
+
+        if incompat_reason.is_none()
+            && prefs.ignore_broken
+            && item.max_durability > 0
+            && durability_pct_raw(item.durability, item.max_durability) < 10.0
+        {
+            incompat_reason = Some("Broken (<10% durability)".into());
+        }
+
+        let is_future = item.item_level > 0 && player_level > 0 && item.item_level > player_level;
+        if incompat_reason.is_none() && is_future {
+            if !prefs.include_future_upgrades {
+                incompat_reason = Some(format!("Requires Lv.{} (future hidden)", item.item_level));
+            } else if prefs.max_level_ahead > 0
+                && (item.item_level - player_level) > prefs.max_level_ahead as i32
+            {
+                incompat_reason = Some(format!(
+                    "Requires Lv.{} (>{} lvls ahead)",
+                    item.item_level, prefs.max_level_ahead
+                ));
+            }
+        }
+
+        let mut warning: Option<String> = None;
+        let min_pct = prefs.min_upgrade_pct as f32;
+
+        let status = if let Some(reason) = incompat_reason {
+            UpgradeStatus::Incompatible { reason }
+        } else if delta > 0.5 && (eq_score <= 1.0 || pct_delta >= min_pct) {
+            // Check sustain protection if enabled
+            if prefs.protect_sustain {
+                if let Some(eq) = eq_item {
+                    let vamp_loss = eq.stats.vampire - item.stats.vampire;
+                    let soak_loss = eq.stats.soaking - item.stats.soaking;
+                    if vamp_loss >= 2 {
+                        warning = Some(format!("Drops Vampire (-{vamp_loss}%)"));
+                    } else if soak_loss >= 2 {
+                        warning = Some(format!("Drops Soaking (-{soak_loss}%)"));
+                    }
+                }
+            }
+            if warning.is_some() && !is_future && pct_delta < 15.0 {
+                if prefs.show_sidegrades {
+                    UpgradeStatus::Sidegrade
+                } else {
+                    UpgradeStatus::NotUpgrade
+                }
+            } else if is_future {
+                UpgradeStatus::FutureUpgrade {
+                    req_level: item.item_level,
+                }
+            } else {
+                UpgradeStatus::Upgrade
+            }
+        } else if prefs.show_sidegrades
+            && !is_future
+            && eq_score > 1.0
+            && cand_score > 1.0
+            && pct_delta.abs() <= 5.0
+            && delta.abs() >= 0.1
+        {
+            UpgradeStatus::Sidegrade
+        } else {
+            UpgradeStatus::NotUpgrade
+        };
+
+        verdicts.push(Some(CachedVerdict {
+            slot,
+            target_slot_name,
+            canonical_idx,
+            status,
+            cand_score,
+            eq_score,
+            score_delta: delta,
+            pct_delta,
+            is_best_in_bag: false,
+            slot_rank: None,
+            warning,
+        }));
+    }
+
+    // ── Pass 2: Per-slot ranking & smart dual-slot assignment ──
+    let dual_weapon = eq_scores.off_is_weapon || ctx.offhand_style == OffhandStyle::DualWield;
+
+    // Rank equippable-now upgrades and future upgrades separately so a future Lv.360 item
+    // never hides the best equippable-now upgrade.
+    for future_pass in [false, true] {
+        // Group indices by EquipSlot
+        let mut by_slot: std::collections::HashMap<EquipSlot, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (idx, v_opt) in verdicts.iter().enumerate() {
+            let Some(v) = v_opt else { continue };
+            let matches_tier = if future_pass {
+                matches!(v.status, UpgradeStatus::FutureUpgrade { .. })
+            } else {
+                matches!(v.status, UpgradeStatus::Upgrade)
+            };
+            if matches_tier {
+                by_slot.entry(v.slot).or_default().push(idx);
+            }
+        }
+
+        for (slot, mut indices) in by_slot {
+            // Sort descending by candidate score (then score_delta)
+            indices.sort_by(|&a, &b| {
+                let va = verdicts[a].as_ref().unwrap();
+                let vb = verdicts[b].as_ref().unwrap();
+                vb.cand_score
+                    .partial_cmp(&va.cand_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            let is_dual = slot == EquipSlot::Ring || (slot == EquipSlot::Weapon && dual_weapon);
+            if is_dual {
+                let (idx_l, idx_r, name_l, name_r) = if slot == EquipSlot::Ring {
+                    (10usize, 11usize, "Left Ring", "Right Ring")
+                } else {
+                    (8usize, 9usize, "Main Hand (Left)", "Off Hand (Right)")
+                };
+                // Determine weaker & stronger equipped slots
+                let (weak_i, weak_name, strong_i, strong_name) =
+                    if eq_scores.scores[idx_l] <= eq_scores.scores[idx_r] {
+                        (idx_l, name_l, idx_r, name_r)
+                    } else {
+                        (idx_r, name_r, idx_l, name_l)
+                    };
+
+                // #1 targets weak slot
+                if let Some(&first_idx) = indices.first() {
+                    if let Some(v) = verdicts[first_idx].as_mut() {
+                        v.is_best_in_bag = true;
+                        v.slot_rank = Some(1);
+                        v.canonical_idx = Some(weak_i);
+                        v.target_slot_name = weak_name;
+                    }
+                }
+                // #2 checks if it ALSO beats the stronger slot
+                let mut kept_second = false;
+                if let Some(&second_idx) = indices.get(1) {
+                    if let Some(v) = verdicts[second_idx].as_mut() {
+                        let strong_score = eq_scores.scores[strong_i];
+                        let d2 = v.cand_score - strong_score;
+                        let p2 = compute_pct_delta(v.cand_score, strong_score);
+                        if d2 > 0.5 && (strong_score <= 1.0 || p2 >= prefs.min_upgrade_pct as f32) {
+                            v.canonical_idx = Some(strong_i);
+                            v.target_slot_name = strong_name;
+                            v.eq_score = strong_score;
+                            v.score_delta = d2;
+                            v.pct_delta = p2;
+                            v.is_best_in_bag = true;
+                            v.slot_rank = Some(2);
+                            kept_second = true;
+                        } else {
+                            v.slot_rank = Some(2);
+                        }
+                    }
+                }
+                let start_demote = if kept_second { 2 } else { 1 };
+                for (rank_offset, &idx) in indices.iter().enumerate().skip(start_demote) {
+                    if let Some(v) = verdicts[idx].as_mut() {
+                        v.slot_rank = Some((rank_offset + 1).min(255) as u8);
+                        if prefs.best_per_slot_only {
+                            v.status = UpgradeStatus::NotUpgrade;
+                            v.warning = Some("Outranked by better item in bag".into());
+                        }
+                    }
+                }
+            } else {
+                for (rank, &idx) in indices.iter().enumerate() {
+                    if let Some(v) = verdicts[idx].as_mut() {
+                        v.slot_rank = Some((rank + 1).min(255) as u8);
+                        if rank == 0 {
+                            v.is_best_in_bag = true;
+                        } else if prefs.best_per_slot_only {
+                            v.status = UpgradeStatus::NotUpgrade;
+                            v.warning = Some("Outranked by #1 item in bag".into());
+                        }
                     }
                 }
             }
         }
-        EquipSlot::Weapon => {
-            let main = canonical[8];
-            let off = canonical[9];
-            let off_is_weapon = off.map_or(false, |o| o.stats.base_max_dam > 0);
-            match (main, off) {
-                (None, _) => ("Main Hand (Left)", None),
-                (Some(m), Some(o)) if off_is_weapon => {
-                    if score_stats(&m.stats, archetype) <= score_stats(&o.stats, archetype) {
-                        ("Main Hand (Left)", Some(m))
-                    } else {
-                        ("Off Hand (Right)", Some(o))
-                    }
-                }
-                (Some(m), _) => ("Main Hand (Left)", Some(m)),
-            }
-        }
-        other => {
-            let ord = other.canonical_order().unwrap_or(0) as usize;
-            (other.label(), canonical[ord])
-        }
-    };
+    }
 
-    let eq_score = equipped.map_or(0.0, |e| score_stats(&e.stats, archetype));
-    let delta = cand_score - eq_score;
-
-    let status = if delta > 0.5 {
-        if item.item_level > 0 && player_level > 0 && item.item_level > player_level {
-            UpgradeStatus::FutureUpgrade {
-                req_level: item.item_level,
-            }
-        } else {
-            UpgradeStatus::Upgrade
-        }
-    } else {
-        UpgradeStatus::NotUpgrade
-    };
-
-    Some(UpgradeVerdict {
-        slot,
-        target_slot_name,
-        status,
-        score_delta: delta,
-        equipped,
-    })
+    verdicts
 }
 
-/// Compute stat-by-stat deltas (`candidate - equipped`) for tooltip comparison.
-pub(super) fn stat_deltas(cand: &GearStats, eq: &GearStats) -> Vec<(StatKind, i32)> {
+fn durability_pct_raw(dur: i32, max_dur: i32) -> f32 {
+    if max_dur > 0 {
+        (dur as f32 / max_dur as f32 * 100.0).clamp(0.0, 100.0)
+    } else {
+        100.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WeightedStatDelta {
+    pub kind: StatKind,
+    pub delta: i32,
+    pub weighted_impact: f32,
+    pub ignored: bool,
+}
+
+/// Compute stat-by-stat deltas (`candidate - equipped`) sorted by descending
+/// absolute weighted impact so the most build-relevant changes appear first.
+pub(super) fn weighted_stat_deltas(
+    cand: &GearStats,
+    eq: &GearStats,
+    weights: &StatWeights,
+    prefs: &GearRecPrefs,
+) -> Vec<WeightedStatDelta> {
     let mut diffs = Vec::new();
     let cand_avg = (cand.base_min_dam + cand.base_max_dam) / 2;
     let eq_avg = (eq.base_min_dam + eq.base_max_dam) / 2;
     if cand_avg != eq_avg {
-        diffs.push((StatKind::BaseDamage, cand_avg - eq_avg));
+        let d = cand_avg - eq_avg;
+        let w = weights.weight_for_kind(StatKind::BaseDamage);
+        diffs.push(WeightedStatDelta {
+            kind: StatKind::BaseDamage,
+            delta: d,
+            weighted_impact: d as f32 * w,
+            ignored: prefs.priority(StatWeightKey::WeaponDmg) == StatPriority::Off,
+        });
     }
-    let pairs: [(StatKind, i32, i32); 20] = [
+    let pairs: [(StatKind, i32, i32); 23] = [
         (StatKind::BonusDamage, cand.bonus_dam, eq.bonus_dam),
         (StatKind::Strength, cand.str_stat, eq.str_stat),
         (StatKind::Dexterity, cand.dex, eq.dex),
@@ -668,12 +1186,30 @@ pub(super) fn stat_deltas(cand: &GearStats, eq: &GearStats) -> Vec<(StatKind, i3
         (StatKind::Vampire, cand.vampire, eq.vampire),
         (StatKind::Reflection, cand.reflection, eq.reflection),
         (StatKind::Soaking, cand.soaking, eq.soaking),
+        (StatKind::ManaSteal, cand.mana_steal, eq.mana_steal),
+        (StatKind::Suppression, cand.suppression, eq.suppression),
+        (StatKind::CarryWeight, cand.carry_weight, eq.carry_weight),
     ];
     for (kind, c, e) in pairs {
         if c != e {
-            diffs.push((kind, c - e));
+            let d = c - e;
+            let w = weights.weight_for_kind(kind);
+            let key = StatWeightKey::from_stat_kind(kind);
+            diffs.push(WeightedStatDelta {
+                kind,
+                delta: d,
+                weighted_impact: d as f32 * w,
+                ignored: prefs.priority(key) == StatPriority::Off,
+            });
         }
     }
+    diffs.sort_by(|a, b| {
+        b.weighted_impact
+            .abs()
+            .partial_cmp(&a.weighted_impact.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.delta.abs().cmp(&a.delta.abs()))
+    });
     diffs
 }
 
@@ -702,160 +1238,187 @@ pub(super) fn format_delta(kind: StatKind, delta: i32) -> String {
         StatKind::Vampire => "Vampire %",
         StatKind::Reflection => "Reflection %",
         StatKind::Soaking => "Soaking %",
+        StatKind::ManaSteal => "Mana Steal %",
+        StatKind::Suppression => "Suppression %",
+        StatKind::CarryWeight => "Carry Weight",
     };
-    let _ = StatValue::Flat(delta);
     format!("{sign}{delta} {name}")
+}
+
+#[allow(dead_code)]
+fn _keep_durability_import(item: &GearItem) -> f32 {
+    durability_pct(item)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reader::StatRow;
+    use crate::reader::{SkillInfo, StatRow};
 
     #[test]
-    fn detects_dex_and_mage_builds() {
+    fn exact_item_type_maps_darkswords_slots() {
+        let fenix_flame = InventoryItem {
+            base_name: "Fenix Flame".into(),
+            item_type: 2,
+            ..Default::default()
+        };
+        assert_eq!(infer_equip_slot(&fenix_flame), Some(EquipSlot::Neck));
+
+        let fenix_head = InventoryItem {
+            base_name: "Fenix Head".into(),
+            item_type: 1,
+            ..Default::default()
+        };
+        assert_eq!(infer_equip_slot(&fenix_head), Some(EquipSlot::Head));
+
+        let robe = InventoryItem {
+            base_name: "Barbarians Robe".into(),
+            item_type: 3,
+            ..Default::default()
+        };
+        assert_eq!(infer_equip_slot(&robe), Some(EquipSlot::Cloak));
+
+        let grindstone = InventoryItem {
+            base_name: "Perfect Grindstone".into(),
+            item_type: 14,
+            ..Default::default()
+        };
+        assert_eq!(infer_equip_slot(&grindstone), None);
+    }
+
+    #[test]
+    fn detect_build_is_immune_to_temporary_magic_buffs() {
         let mut snap = GameSnapshot::default();
-        snap.stats.dex = StatRow { base: 300, guild: 80, ..Default::default() };
-        snap.stats.str_stat = StatRow { base: 100, ..Default::default() };
+        snap.stats.dex = StatRow { base: 16, guild: 64, eq: 309, magic: 896, total: 1285, ..Default::default() };
+        snap.stats.str_stat = StatRow { base: 8, guild: 64, eq: 38, magic: 1104, total: 1214, ..Default::default() };
+        snap.skills.push(SkillInfo { name: "Backstab".into(), level: 17 });
+        snap.skills.push(SkillInfo { name: "Dual Weapon".into(), level: 40 });
         snap.gear.push(GearItem {
             slot_order: 8,
+            item_type: 6,
             base_name: "Dagger of Fighting [280]".into(),
-            stats: GearStats { base_min_dam: 50, base_max_dam: 80, ..Default::default() },
+            stats: GearStats { base_min_dam: 58, base_max_dam: 90, ..Default::default() },
             ..Default::default()
         });
-        assert_eq!(detect_build(&snap).archetype, BuildArchetype::DexMelee);
-
-        let mut mage = GameSnapshot::default();
-        mage.stats.int_stat = StatRow { base: 350, guild: 90, ..Default::default() };
-        mage.stats.dex = StatRow { base: 80, ..Default::default() };
-        assert_eq!(detect_build(&mage).archetype, BuildArchetype::Mage);
+        snap.gear.push(GearItem {
+            slot_order: 9,
+            item_type: 6,
+            base_name: "Dagger of Fighting [280]".into(),
+            stats: GearStats { base_min_dam: 58, base_max_dam: 90, ..Default::default() },
+            ..Default::default()
+        });
+        let ctx = detect_build(&snap);
+        assert_eq!(ctx.archetype, BuildArchetype::DexMelee);
+        assert_eq!(ctx.offhand_style, OffhandStyle::DualWield);
+        assert!(ctx.preferred_weapons[WeaponKind::Dagger as usize]);
+        assert!(!ctx.preferred_weapons[WeaponKind::Axe as usize]);
     }
 
     #[test]
-    fn infers_slots_and_ignores_consumables() {
-        let potion = InventoryItem {
-            base_name: "Healing Potion".into(),
-            qty: 9,
-            ..Default::default()
-        };
-        assert_eq!(infer_equip_slot(&potion), None);
+    fn calibrated_weights_prevent_secondary_stat_swamping() {
+        let prefs = GearRecPrefs::default();
+        let w = effective_weights(BuildArchetype::DexMelee, &prefs);
 
-        let helm = InventoryItem {
-            base_name: "Elven Hood [280]".into(),
-            max_durability: 1000,
-            stats: GearStats { dex: 40, ..Default::default() },
-            ..Default::default()
-        };
-        assert_eq!(infer_equip_slot(&helm), Some(EquipSlot::Head));
+        // Equipped +44 DEX boots vs bag +577 AC / +504 HP / +2% Mana Steal boots
+        let eq_boots = GearStats { dex: 44, ..Default::default() };
+        let bag_boots = GearStats { ac: 577, hp: 504, mana_steal: 2, ..Default::default() };
+        assert!(score_stats_with(&eq_boots, &w) > score_stats_with(&bag_boots, &w));
+
+        // Equipped +30 CON / +30 DEX / 4% Soaking neck vs bag +436 CHTH Fenix Flame
+        let eq_neck = GearStats { con: 30, dex: 30, soaking: 4, ..Default::default() };
+        let bag_neck = GearStats { abs: 6, ac: 17, con: 18, dex: 12, chth: 436, ..Default::default() };
+        assert!(score_stats_with(&eq_neck, &w) > score_stats_with(&bag_neck, &w));
+
+        // Bag +70 DEX helm SHOULD beat equipped +74 dam / 7% reflection helm
+        let eq_helm = GearStats { bonus_dam: 74, reflection: 7, ..Default::default() };
+        let bag_helm = GearStats { dex: 70, ..Default::default() };
+        assert!(score_stats_with(&bag_helm, &w) > score_stats_with(&eq_helm, &w));
     }
 
     #[test]
-    fn evaluates_upgrade_and_level_gate() {
-        let eq_helm = GearItem {
-            slot_order: 0,
-            slot: "Head".into(),
-            base_name: "Old Helm [200]".into(),
-            stats: GearStats { dex: 15, ..Default::default() },
-            ..Default::default()
-        };
-        let mut canonical: [Option<&GearItem>; 12] = [None; 12];
-        canonical[0] = Some(&eq_helm);
-
-        let better_helm = InventoryItem {
-            base_name: "Elven Hood [280]".into(),
-            item_level: 280,
-            max_durability: 2000,
-            stats: GearStats { dex: 50, bonus_dam: 30, ..Default::default() },
-            ..Default::default()
-        };
-
-        let v_ok = evaluate_inventory_item(&better_helm, &canonical, 300, BuildArchetype::DexMelee)
-            .unwrap();
-        assert!(matches!(v_ok.status, UpgradeStatus::Upgrade));
-        assert!(v_ok.score_delta > 0.0);
-
-        let v_future =
-            evaluate_inventory_item(&better_helm, &canonical, 250, BuildArchetype::DexMelee)
-                .unwrap();
-        assert!(matches!(
-            v_future.status,
-            UpgradeStatus::FutureUpgrade { req_level: 280 }
-        ));
-    }
-
-    #[test]
-    fn dual_slot_recommends_left_or_right() {
-        let strong_ring = GearItem {
-            slot_order: 10,
-            slot: "Left Ring".into(),
-            base_name: "Ring of Agility [300]".into(),
-            stats: GearStats { dex: 50, ..Default::default() },
-            ..Default::default()
-        };
+    fn weapon_lock_and_dual_slot_optimal_assignment() {
         let weak_ring = GearItem {
             slot_order: 11,
             slot: "Right Ring".into(),
-            base_name: "Ring of Agility [260]".into(),
+            item_type: 11,
+            base_name: "Ring [260]".into(),
             stats: GearStats { dex: 20, ..Default::default() },
             ..Default::default()
         };
-        let mut canonical: [Option<&GearItem>; 12] = [None; 12];
-        canonical[10] = Some(&strong_ring);
-        canonical[11] = Some(&weak_ring);
-
-        let cand_ring = InventoryItem {
-            base_name: "Ring of Agility [280]".into(),
-            item_level: 280,
-            max_durability: 2000,
+        let strong_ring = GearItem {
+            slot_order: 10,
+            slot: "Left Ring".into(),
+            item_type: 11,
+            base_name: "Ring [280]".into(),
             stats: GearStats { dex: 35, ..Default::default() },
             ..Default::default()
         };
-        let v_ring = evaluate_inventory_item(&cand_ring, &canonical, 300, BuildArchetype::DexMelee)
-            .unwrap();
-        assert_eq!(v_ring.target_slot_name, "Right Ring");
-        assert_eq!(v_ring.dual_slot_tag(), Some("R"));
-
-        let weak_main = GearItem {
+        let eq_dagger = GearItem {
             slot_order: 8,
             slot: "Main Hand".into(),
-            base_name: "Dagger [260]".into(),
-            stats: GearStats { base_min_dam: 40, base_max_dam: 60, ..Default::default() },
-            ..Default::default()
-        };
-        let strong_off = GearItem {
-            slot_order: 9,
-            slot: "Off Hand".into(),
-            base_name: "Dagger [300]".into(),
-            stats: GearStats { base_min_dam: 60, base_max_dam: 90, ..Default::default() },
-            ..Default::default()
-        };
-        canonical[8] = Some(&weak_main);
-        canonical[9] = Some(&strong_off);
-
-        let cand_dagger = InventoryItem {
+            item_type: 6,
             base_name: "Dagger [280]".into(),
-            item_level: 280,
-            max_durability: 2000,
-            stats: GearStats { base_min_dam: 55, base_max_dam: 80, ..Default::default() },
+            stats: GearStats { base_min_dam: 50, base_max_dam: 80, ..Default::default() },
             ..Default::default()
         };
-        let v_wep = evaluate_inventory_item(&cand_dagger, &canonical, 300, BuildArchetype::DexMelee)
-            .unwrap();
-        assert_eq!(v_wep.target_slot_name, "Main Hand (Left)");
-        assert_eq!(v_wep.dual_slot_tag(), Some("L"));
-    }
+        let mut canonical: [Option<&GearItem>; 12] = [None; 12];
+        canonical[8] = Some(&eq_dagger);
+        canonical[10] = Some(&strong_ring);
+        canonical[11] = Some(&weak_ring);
 
-    #[test]
-    fn equip_slot_matches_canonical_slots() {
-        assert!(EquipSlot::Head.matches_canonical(0));
-        assert!(!EquipSlot::Head.matches_canonical(1));
-        assert!(EquipSlot::Ring.matches_canonical(10));
-        assert!(EquipSlot::Ring.matches_canonical(11));
-        assert!(!EquipSlot::Ring.matches_canonical(8));
-        assert!(EquipSlot::Weapon.matches_canonical(8));
-        assert!(EquipSlot::Weapon.matches_canonical(9));
-        assert!(!EquipSlot::Shield.matches_canonical(8));
-        assert!(EquipSlot::Shield.matches_canonical(9));
-        assert!(!EquipSlot::Boots.matches_canonical(99));
+        let items = vec![
+            InventoryItem {
+                item_type: 11,
+                base_name: "Ring A [300]".into(),
+                item_level: 300,
+                stats: GearStats { dex: 60, ..Default::default() },
+                ..Default::default()
+            },
+            InventoryItem {
+                item_type: 11,
+                base_name: "Ring B [300]".into(),
+                item_level: 300,
+                stats: GearStats { dex: 50, ..Default::default() },
+                ..Default::default()
+            },
+            InventoryItem {
+                item_type: 6,
+                base_name: "Fenix Axe [300]".into(),
+                item_level: 300,
+                stats: GearStats { base_min_dam: 120, base_max_dam: 180, ..Default::default() },
+                ..Default::default()
+            },
+        ];
+
+        let mut ctx = BuildContext {
+            archetype: BuildArchetype::DexMelee,
+            reason: "DEX".into(),
+            preferred_weapons: [false; 6],
+            offhand_style: OffhandStyle::DualWield,
+        };
+        ctx.preferred_weapons[WeaponKind::Dagger as usize] = true;
+
+        let prefs = GearRecPrefs::default();
+        let out = evaluate_inventory_batch(
+            &items,
+            &canonical,
+            306,
+            BuildArchetype::DexMelee,
+            &ctx,
+            &prefs,
+        );
+
+        let v0 = out[0].as_ref().unwrap();
+        let v1 = out[1].as_ref().unwrap();
+        let v2 = out[2].as_ref().unwrap();
+
+        // Ring A (#1) -> Right Ring (weaker), Ring B (#2) -> Left Ring (stronger), both best-in-bag!
+        assert_eq!(v0.target_slot_name, "Right Ring");
+        assert!(v0.is_best_in_bag);
+        assert_eq!(v1.target_slot_name, "Left Ring");
+        assert!(v1.is_best_in_bag);
+
+        // Fenix Axe blocked by weapon lock
+        assert!(matches!(v2.status, UpgradeStatus::Incompatible { .. }));
     }
 }

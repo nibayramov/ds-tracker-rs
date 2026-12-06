@@ -35,6 +35,7 @@ fn gear(
         slot: slot.into(),
         item_id: 1000 + order as i32,
         unique_id: 0,
+        item_type: 0,
         full_name: if ench.is_empty() {
             name.into()
         } else {
@@ -160,18 +161,25 @@ pub fn install(app: &mut TrackerApp) {
     ];
     app.inventory_items = vec![
         InventoryItem {
-            grid_x: 0, grid_y: 0, item_id: 601, unique_id: 1, qty: 1,
-            base_name: "Elven Hood of Shadow [280]".into(),
+            grid_x: 0, grid_y: 0, item_id: 601, unique_id: 1, item_type: 1, qty: 1,
+            base_name: "Elven Hood of Shadow [36]".into(),
             enchants: "of Quickness +65 of Vampire +30".into(),
-            is_artifact: true, item_level: 280, durability: 2500, max_durability: 2500, weight: 8,
-            stats: GearStats { dex: 52, bonus_dam: 48, vampire: 6, ..Default::default() },
+            is_artifact: true, item_level: 36, durability: 2500, max_durability: 2500, weight: 8,
+            stats: GearStats { dex: 12, bonus_dam: 8, vampire: 3, ..Default::default() },
         },
         InventoryItem {
-            grid_x: 1, grid_y: 0, item_id: 602, unique_id: 2, qty: 1,
-            base_name: "Shadowfang Dagger [290]".into(),
+            grid_x: 1, grid_y: 0, item_id: 602, unique_id: 2, item_type: 6, qty: 1,
+            base_name: "Shadowfang Dagger [45]".into(),
             enchants: "of Gods +70 of Quickness +50".into(),
-            is_artifact: true, item_level: 290, durability: 3000, max_durability: 3000, weight: 6,
-            stats: GearStats { base_min_dam: 72, base_max_dam: 112, bonus_dam: 65, dex: 35, chth: 160, ..Default::default() },
+            is_artifact: true, item_level: 45, durability: 3000, max_durability: 3000, weight: 6,
+            stats: GearStats { base_min_dam: 9, base_max_dam: 15, bonus_dam: 6, dex: 5, chth: 16, ..Default::default() },
+        },
+        InventoryItem {
+            grid_x: 2, grid_y: 0, item_id: 604, unique_id: 9, item_type: 6, qty: 1,
+            base_name: "Fenix Axe [36]".into(),
+            enchants: "of Precision +25 of Understanding +54".into(),
+            is_artifact: true, item_level: 36, durability: 3000, max_durability: 3000, weight: 10,
+            stats: GearStats { base_min_dam: 12, base_max_dam: 20, chth: 25, mana_steal: 3, ..Default::default() },
         },
         InventoryItem {
             grid_x: 2, grid_y: 0, item_id: 504, unique_id: 3, qty: 9,

@@ -17,7 +17,7 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::build::UpgradeStatus;
+use super::build::{StatWeights, UpgradeStatus};
 use super::cache::CachedInvItem;
 use super::card::{draw_item_sprite_box, draw_rarity_sheen};
 use super::model::CANONICAL_SLOTS;
@@ -29,13 +29,17 @@ const ROW_GAP: f32 = 10.0;
 const ROW_STEP: f32 = TILE_SIZE + ROW_GAP;
 
 impl TrackerApp {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_inventory_view(
         &mut self,
         ui: &mut Ui,
         snap: &GameSnapshot,
         canonical: &[Option<&GearItem>; 12],
-        equipped_weight: i32,
+        carry_bonus: i32,
         gear_fp: u64,
+        prefs_fp: u64,
+        active_weights: &StatWeights,
+        profile_label: &str,
         show_inline_summary: bool,
     ) {
         let player_level = snap.level;
@@ -43,10 +47,9 @@ impl TrackerApp {
         let est_sell_value = self.inv_cache.est_sell_value();
         let priced_qty = self.inv_cache.priced_qty();
         let bag_weight = self.inv_cache.bag_weight();
-        let max_weight = max_carry_weight(snap);
+        let max_weight = max_carry_weight(snap, carry_bonus);
         let pct = carry_pct(bag_weight, max_weight);
         let cap_col = capacity_color(pct);
-        let _ = equipped_weight;
 
         let total_count = self.inv_cache.total_count();
         let equip_count = self.inv_cache.equip_count();
@@ -305,7 +308,9 @@ impl TrackerApp {
                                         UpgradeStatus::FutureUpgrade { .. } => {
                                             HoverSlotKind::FutureUpgrade
                                         }
-                                        UpgradeStatus::NotUpgrade => HoverSlotKind::SameSlot,
+                                        UpgradeStatus::Sidegrade => HoverSlotKind::Sidegrade,
+                                        UpgradeStatus::Incompatible { .. }
+                                        | UpgradeStatus::NotUpgrade => HoverSlotKind::SameSlot,
                                     };
                                     self.hovered_inv_target =
                                         Some(HoveredSlotHint { slot_idx, kind });
@@ -333,10 +338,14 @@ impl TrackerApp {
                                 item,
                                 slot_lbl,
                                 verdict.as_ref(),
+                                active_weights,
+                                &self.gear_prefs,
+                                profile_label,
                                 market,
                                 self.inventory_gen,
                                 gear_fp,
                                 self.price_db.revision(),
+                                prefs_fp,
                             );
                         });
                     }
@@ -355,19 +364,24 @@ impl TrackerApp {
     }
 
     /// Fullscreen 3rd-column sidebar: Currencies, Market Valuation & Sync, Upgrades & Top Loot.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_inventory_sidebar(
         &mut self,
         ui: &mut Ui,
         snap: &GameSnapshot,
-        equipped_weight: i32,
+        canonical: &[Option<&GearItem>; 12],
+        carry_bonus: i32,
+        gear_fp: u64,
+        prefs_fp: u64,
+        active_weights: &StatWeights,
+        profile_label: &str,
     ) {
         let est_sell_value = self.inv_cache.est_sell_value();
         let priced_qty = self.inv_cache.priced_qty();
         let bag_weight = self.inv_cache.bag_weight();
-        let max_weight = max_carry_weight(snap);
+        let max_weight = max_carry_weight(snap, carry_bonus);
         let pct = carry_pct(bag_weight, max_weight);
         let cap_col = capacity_color(pct);
-        let _ = equipped_weight;
 
         // 1. Currencies Card (matching in-game Inventory left panel)
         card(ui, |ui| {
@@ -443,19 +457,28 @@ impl TrackerApp {
             self.start_bag_market_sync();
         }
 
-        // 3. Upgrade Candidates Card (only shown when upgrades exist)
+        // 3. Upgrade Candidates & Quick Rules Card
         let upgrade_indices: Vec<usize> = self
             .inv_cache
             .upgrade_indices()
             .iter()
             .copied()
-            .take(6)
+            .take(8)
             .collect();
-        if !upgrade_indices.is_empty() {
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    section_title(ui, &format!("UPGRADES ({})", self.inv_cache.upgrade_count()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let mut quick_changed = false;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                section_title(ui, &format!("UPGRADES ({})", self.inv_cache.upgrade_count()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .link(small(format!("{} Rules", icons::SLIDERS_HORIZONTAL), GOLD))
+                        .on_hover_text("Open full Recommendation Options panel")
+                        .clicked()
+                    {
+                        self.show_gear_options = !self.show_gear_options;
+                    }
+                    if !upgrade_indices.is_empty() {
+                        ui.add_space(6.0);
                         if ui
                             .link(small("Filter", GREEN))
                             .on_hover_text("Show only upgrades in the inventory grid")
@@ -463,8 +486,36 @@ impl TrackerApp {
                         {
                             self.inv_filter = InvFilter::Upgrades;
                         }
-                    });
+                    }
                 });
+            });
+            ui.add_space(3.0);
+            // Compact quick-toggle checkmarks
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+                if ui
+                    .checkbox(&mut self.gear_prefs.include_future_upgrades, small("Future Lvls", TEXT_DIM))
+                    .changed()
+                {
+                    quick_changed = true;
+                }
+                if ui
+                    .checkbox(&mut self.gear_prefs.best_per_slot_only, small("#1 Only", TEXT_DIM))
+                    .changed()
+                {
+                    quick_changed = true;
+                }
+                if ui
+                    .checkbox(&mut self.gear_prefs.match_weapon_type, small("Wep Lock", TEXT_DIM))
+                    .changed()
+                {
+                    quick_changed = true;
+                }
+            });
+            if upgrade_indices.is_empty() {
+                ui.add_space(4.0);
+                ui.label(small("No upgrades in bag under current rules.", TEXT_FAINT));
+            } else {
                 ui.add_space(4.0);
                 for idx in upgrade_indices {
                     let Some(item) = self.inventory_items.get(idx) else {
@@ -474,15 +525,24 @@ impl TrackerApp {
                     let Some(ref v) = cached.verdict else {
                         continue;
                     };
+                    let pct_lbl = format!("+{:.0}%", v.pct_delta.max(0.0));
                     let (badge, col) = match v.status {
-                        UpgradeStatus::Upgrade => ("Upgrade".to_string(), GREEN),
+                        UpgradeStatus::Upgrade => (pct_lbl, GREEN),
                         UpgradeStatus::FutureUpgrade { req_level } => {
-                            (format!("Lvl {req_level}"), AMBER)
+                            (format!("Lv.{req_level} {pct_lbl}"), AMBER)
                         }
-                        UpgradeStatus::NotUpgrade => continue,
+                        _ => continue,
                     };
                     let slot_lbl = v.slot.label();
-                    ui.horizontal(|ui| {
+                    let prefix = if v.is_best_in_bag {
+                        format!("{} ", icons::STAR)
+                    } else {
+                        String::new()
+                    };
+                    let row_resp = ui.horizontal(|ui| {
+                        if !prefix.is_empty() {
+                            label_nowrap(ui, RichText::new(&prefix).size(11.0).color(GOLD));
+                        }
                         let resp = ui
                             .add(
                                 egui::Label::new(
@@ -501,9 +561,42 @@ impl TrackerApp {
                             pill(ui, &badge, col);
                             ui.label(small(slot_lbl, TEXT_DIM));
                         });
+                        resp
+                    }).inner;
+
+                    if row_resp.hovered() {
+                        if let Some(slot_idx) = v.canonical_idx {
+                            let kind = if v.status.is_now_upgrade() {
+                                HoverSlotKind::Upgrade
+                            } else {
+                                HoverSlotKind::FutureUpgrade
+                            };
+                            self.hovered_inv_target = Some(HoveredSlotHint { slot_idx, kind });
+                        }
+                    }
+                    row_resp.on_hover_ui(|ui| {
+                        let verdict = v.with_equipped(canonical);
+                        let market = self.price_db.market_info_for_item(item.item_id);
+                        self.tooltip_cache.render_inventory(
+                            ui,
+                            item,
+                            slot_lbl,
+                            Some(&verdict),
+                            active_weights,
+                            &self.gear_prefs,
+                            profile_label,
+                            market,
+                            self.inventory_gen,
+                            gear_fp,
+                            self.price_db.revision(),
+                            prefs_fp,
+                        );
                     });
                 }
-            });
+            }
+        });
+        if quick_changed {
+            self.gear_prefs.save();
         }
 
         // 4. Top Valuable Loot Card (sorted by total buy-order value)
@@ -552,9 +645,9 @@ impl TrackerApp {
     }
 }
 
-fn max_carry_weight(snap: &GameSnapshot) -> i32 {
+fn max_carry_weight(snap: &GameSnapshot, carry_bonus: i32) -> i32 {
     let base_str = (snap.stats.str_stat.base + snap.stats.str_stat.guild).max(0);
-    100 + base_str * 10
+    100 + base_str * 10 + carry_bonus.max(0)
 }
 
 fn carry_pct(bag_weight: i32, max_weight: i32) -> i32 {
@@ -654,11 +747,15 @@ fn render_inventory_tile(
         verdict.map(|v| &v.status),
         Some(UpgradeStatus::FutureUpgrade { .. })
     );
+    let is_sidegrade = matches!(verdict.map(|v| &v.status), Some(UpgradeStatus::Sidegrade));
+    let is_best = verdict.is_some_and(|v| v.is_best_in_bag);
 
     let (border_col, border_w) = if is_upgrade {
-        (GREEN, 2.0)
+        (GREEN, if is_best { 2.2 } else { 1.6 })
     } else if is_future {
-        (AMBER, 1.5)
+        (AMBER, if is_best { 1.8 } else { 1.4 })
+    } else if is_sidegrade {
+        (TEAL, 1.3)
     } else if item.is_artifact {
         (tint(GOLD, 0.65), 1.2)
     } else if resp.hovered() {
@@ -683,17 +780,27 @@ fn render_inventory_tile(
         draw_gold_coin(p, Pos2::new(rect.left() + 11.0, rect.top() + 11.0));
     }
 
-    // Top-right borderless double-chevron up indicator (bright green + crisp drop shadow + optional L/R tag)
+    // Top-right upgrade / future / sidegrade indicator
     if is_upgrade || is_future {
         let accent = if is_upgrade {
             Color32::from_rgb(0x34, 0xF5, 0x7A)
         } else {
-            Color32::from_rgb(0x4A, 0xDE, 0x80)
+            AMBER
         };
         let side = verdict.and_then(|v| v.dual_slot_tag());
 
         let chev_center = Pos2::new(rect.right() - 12.5, rect.top() + 12.5);
         draw_double_chevron_up(p, chev_center, accent);
+
+        // Crisp gold #1 Best-in-Bag indicator dot above chevron
+        if is_best {
+            p.circle(
+                Pos2::new(rect.right() - 5.5, rect.top() + 5.5),
+                3.0,
+                GOLD,
+                Stroke::new(0.8_f32, Color32::from_black_alpha(220)),
+            );
+        }
 
         if let Some(side_lbl) = side {
             let font = FontId::monospace(13.0);
@@ -714,6 +821,15 @@ fn render_inventory_tile(
             }
             p.galley(base, fg_galley, accent);
         }
+    } else if is_sidegrade {
+        let galley = p.layout_no_wrap("≈".to_owned(), FontId::monospace(13.0), TEAL);
+        let sz = galley.size() + Vec2::new(5.0, 1.0);
+        let badge = egui::Rect::from_min_size(
+            Pos2::new(rect.right() - sz.x - 3.0, rect.top() + 3.0),
+            sz,
+        );
+        p.rect_filled(badge, CornerRadius::same(4), Color32::from_black_alpha(195));
+        p.galley(badge.center() - galley.size() / 2.0, galley, TEAL);
     }
 
     // Bottom-right stack count badge (`×14`) using pre-formatted cached string
