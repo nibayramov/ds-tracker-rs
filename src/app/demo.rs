@@ -2,9 +2,9 @@
 //! Never touches the game process; polling is disabled in demo mode.
 
 use crate::reader::{
-    BagItem, FullStatEntry, GameSnapshot, GearItem, GearStats, GuildInfo, InventoryItem,
-    LocationInfo,
-    ShopItem, ShopSnapshot, SkillInfo, StatRow, StatsInfo, TargetInfo,
+    ActiveAffect, BagItem, FullStatEntry, GameSnapshot, GearItem, GearStats, GuildInfo,
+    InventoryItem, LocationInfo, ShopItem, ShopSnapshot, SkillInfo, StatRow, StatsInfo,
+    TargetInfo, VitalsInfo,
 };
 use crate::web_market::WebListing;
 
@@ -111,6 +111,66 @@ pub fn install(app: &mut TrackerApp) {
             world: "Arkadia".into(),
         },
         stats,
+        vitals: VitalsInfo {
+            cur_hp: 388,
+            max_hp: 412,
+            cur_mp: 84,
+            max_mp: 96,
+            exp_cur: 1_284_530,
+            exp_max: 1_500_000,
+        },
+        affects: vec![
+            ActiveAffect {
+                affect_id: 1001,
+                name: "Frenzy".into(),
+                description: "Boosts physical combat damage".into(),
+                value: None,
+                time_str: Some("00:04:12".into()),
+                remaining_secs: 252,
+                is_toggle: false,
+                is_timed: true,
+            },
+            ActiveAffect {
+                affect_id: 1055,
+                name: "Awareness".into(),
+                description: "Awareness".into(),
+                value: None,
+                time_str: Some("03:58:10".into()),
+                remaining_secs: 14_290,
+                is_toggle: false,
+                is_timed: true,
+            },
+            ActiveAffect {
+                affect_id: 49,
+                name: "Trigger: Racial".into(),
+                description: "Automatic racial ability trigger".into(),
+                value: None,
+                time_str: None,
+                remaining_secs: -1,
+                is_toggle: true,
+                is_timed: false,
+            },
+            ActiveAffect {
+                affect_id: 1020,
+                name: "Superpower: Porphyry".into(),
+                description: "Superpower: Porphyry".into(),
+                value: None,
+                time_str: None,
+                remaining_secs: -1,
+                is_toggle: false,
+                is_timed: false,
+            },
+            ActiveAffect {
+                affect_id: 1141,
+                name: "Heroic Shield".into(),
+                description: "Heroic Shield".into(),
+                value: Some("950".into()),
+                time_str: None,
+                remaining_secs: -1,
+                is_toggle: false,
+                is_timed: false,
+            },
+        ],
         guilds: vec![
             GuildInfo { name: "Rogues".into(), level: 18 },
             GuildInfo { name: "Rangers".into(), level: 12 },
@@ -264,8 +324,8 @@ pub fn install(app: &mut TrackerApp) {
     app.price_db.ingest_web_listing(504, "Healing Potion", "Old Mira's Goods", "Seastone", 1188, 55, 40, "Buy");
     app.price_db.ingest_web_listing(503, "Treant Heartwood", "Ironhand Supply", "Dun Karak", 4021, 450, 10, "Buy");
 
-    app.last_drop_note = "Drop: Forest Wolf → Wolf Pelt (+1)".into();
-    app.notify(super::state::EventKind::Drop, "Drop: Forest Wolf → Wolf Pelt (+1)");
+    app.last_drop_note = "Drop: Forest Wolf -> Wolf Pelt (+1)".into();
+    app.notify(super::state::EventKind::Drop, "Drop: Forest Wolf -> Wolf Pelt (+1)");
 
     // Seed Bestiary with real DarkSwords avatar IDs & item IDs for visual demo
     app.bestiary_db.merge_batch(vec![

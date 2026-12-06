@@ -286,8 +286,8 @@ fn stat_priority_pill(
     };
 
     let check = match prio {
-        StatPriority::Off => "☐",
-        StatPriority::Normal | StatPriority::Boost => "☑",
+        StatPriority::Off => icons::SQUARE,
+        StatPriority::Normal | StatPriority::Boost => icons::CHECK_SQUARE,
     };
     let text = format!("{check} {}", key.short_label());
     let star = icons::STAR;
@@ -352,7 +352,7 @@ fn stat_priority_pill(
     };
     resp.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(format!(
-            "{}: {state_lbl}\nEffective weight: {eff_weight:.2} pts/unit\nClick name to toggle On/Off • Click ★ to Boost 2×",
+            "{}: {state_lbl}\nEffective weight: {eff_weight:.2} pts/unit\nClick name to toggle On/Off • Click star to Boost 2×",
             key.short_label()
         ));
 

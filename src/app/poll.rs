@@ -220,7 +220,7 @@ impl TrackerApp {
                                                         gained,
                                                     );
                                                     self.last_drop_note = format!(
-                                                        "Drop: {} → {} (+{})",
+                                                        "Drop: {} -> {} (+{})",
                                                         mob_name, item.name, gained
                                                     );
                                                     self.event = ev(

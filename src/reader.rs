@@ -300,6 +300,28 @@ pub fn aggregate_bag_items(inv: &[InventoryItem]) -> Vec<BagItem> {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct ActiveAffect {
+    pub affect_id: i32,
+    pub name: String,
+    pub description: String,
+    pub value: Option<String>,
+    pub time_str: Option<String>,
+    pub remaining_secs: i32,
+    pub is_toggle: bool,
+    pub is_timed: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VitalsInfo {
+    pub cur_hp: i32,
+    pub max_hp: i32,
+    pub cur_mp: i32,
+    pub max_mp: i32,
+    pub exp_cur: u64,
+    pub exp_max: u64,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GameSnapshot {
     pub name: String,
     pub level: i32,
@@ -309,6 +331,8 @@ pub struct GameSnapshot {
     pub currencies: Vec<(String, u64)>,
     pub location: LocationInfo,
     pub stats: StatsInfo,
+    pub vitals: VitalsInfo,
+    pub affects: Vec<ActiveAffect>,
     pub guilds: Vec<GuildInfo>,
     pub skills: Vec<SkillInfo>,
     pub spells: Vec<SkillInfo>,
@@ -668,6 +692,137 @@ impl DarkSwordsReader {
             u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
         } else {
             0
+        }
+    }
+
+    fn read_f64(&self, addr: u32) -> f64 {
+        let d = self.read_mem(addr, 8);
+        if d.len() == 8 {
+            f64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
+        } else {
+            0.0
+        }
+    }
+
+    /// Read live active affects/buffs/potions/shields/triggers from
+    /// `TMainForm + 0x1774 (TdsMainPlayerItem) -> +0xF4 (TdsPlayerAffectList)`.
+    fn read_affects(&self, main_form: u32) -> Vec<ActiveAffect> {
+        let mut out = Vec::new();
+        let mpi = self.read_u32(main_form + 0x1774);
+        if mpi < 0x10000 {
+            return out;
+        }
+        let pal = self.read_u32(mpi + 0xF4);
+        if pal < 0x10000 {
+            return out;
+        }
+        let flist = self.read_u32(pal + 4);
+        let fcount = self.read_u32(pal + 8) as usize;
+        if flist < 0x10000 || fcount == 0 || fcount > 128 {
+            return out;
+        }
+        let raw = self.read_mem(flist, fcount * 4);
+        for chunk in raw.chunks_exact(4) {
+            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if p < 0x10000 {
+                continue;
+            }
+            let def_ptr = self.read_u32(p + 0x0C);
+            if def_ptr < 0x10000 {
+                continue;
+            }
+            let def = self.read_mem(def_ptr, 25);
+            if def.len() < 25 {
+                continue;
+            }
+            let affect_id = i32::from_le_bytes([def[0], def[1], def[2], def[3]]);
+            let name_ptr = u32::from_le_bytes([def[4], def[5], def[6], def[7]]);
+            let is_toggle = def[9] != 0;
+            let desc_ptr = u32::from_le_bytes([def[13], def[14], def[15], def[16]]);
+            let is_timed = def[22] != 0;
+
+            let name = self
+                .read_wstr(name_ptr)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let description = self
+                .read_wstr(desc_ptr)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let value = self
+                .read_wstr(self.read_u32(p + 0x10))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let time_str = self
+                .read_wstr(self.read_u32(p + 0x14))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let remaining_secs = self.read_i32(p + 0x18);
+
+            out.push(ActiveAffect {
+                affect_id,
+                name,
+                description,
+                value,
+                time_str,
+                remaining_secs,
+                is_toggle,
+                is_timed: is_timed || remaining_secs > 0,
+            });
+        }
+        out
+    }
+
+    /// Read live current/max HP, MP, and EXP from `TMainForm` progress bars.
+    fn read_vitals(&self, main_form: u32, fallback_hp: i32, fallback_mp: i32) -> VitalsInfo {
+        let read_bar = |off: u32| -> (f64, f64) {
+            let bar = self.read_u32(main_form + off);
+            if bar < 0x10000 {
+                return (0.0, 0.0);
+            }
+            let max_v = self.read_f64(bar + 0x210);
+            let cur_v = self.read_f64(bar + 0x218);
+            let valid = |v: f64| v.is_finite() && (0.0..1e12).contains(&v);
+            (
+                if valid(cur_v) { cur_v } else { 0.0 },
+                if valid(max_v) { max_v } else { 0.0 },
+            )
+        };
+        let (hp_cur_f, hp_max_f) = read_bar(0x0BB4);
+        let (mp_cur_f, mp_max_f) = read_bar(0x0BB0);
+        let (exp_cur_f, exp_max_f) = read_bar(0x0BAC);
+
+        let max_hp = if hp_max_f >= 1.0 {
+            hp_max_f.round() as i32
+        } else {
+            fallback_hp.max(0)
+        };
+        let cur_hp = if hp_max_f >= 1.0 {
+            (hp_cur_f.round() as i32).clamp(0, max_hp.max(1))
+        } else {
+            max_hp
+        };
+        let max_mp = if mp_max_f >= 1.0 {
+            mp_max_f.round() as i32
+        } else {
+            fallback_mp.max(0)
+        };
+        let cur_mp = if mp_max_f >= 1.0 {
+            (mp_cur_f.round() as i32).clamp(0, max_mp.max(1))
+        } else {
+            max_mp
+        };
+
+        VitalsInfo {
+            cur_hp,
+            max_hp,
+            cur_mp,
+            max_mp,
+            exp_cur: exp_cur_f.max(0.0).round() as u64,
+            exp_max: exp_max_f.max(0.0).round() as u64,
         }
     }
 
@@ -1732,6 +1887,9 @@ impl DarkSwordsReader {
             },
         );
 
+        let affects = self.read_affects(main_form);
+        let vitals = self.read_vitals(main_form, hp_total, mp_total);
+
         Some(GameSnapshot {
             name,
             level,
@@ -1752,6 +1910,8 @@ impl DarkSwordsReader {
                 ac_guild,
                 table: stats_table,
             },
+            vitals,
+            affects,
             guilds,
             skills,
             spells,

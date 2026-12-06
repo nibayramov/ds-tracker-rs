@@ -315,7 +315,8 @@ impl TrackerApp {
                                 }
                             }
                         }
-                        if resp.clicked() {
+                        if resp.clicked() && has_buy {
+                            // Only items with the gold coin (active buy order) icon open Market.
                             self.pending
                                 .push(UiAction::WebSearch(item.base_name.clone()));
                         }

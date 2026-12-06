@@ -9,6 +9,7 @@ use crate::ui::{icons, theme};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     Overview,
+    Stats,
     Gear,
     Skills,
     Prices,
@@ -16,8 +17,9 @@ pub enum ActiveTab {
 }
 
 impl ActiveTab {
-    pub const ALL: [ActiveTab; 5] = [
+    pub const ALL: [ActiveTab; 6] = [
         ActiveTab::Overview,
+        ActiveTab::Stats,
         ActiveTab::Gear,
         ActiveTab::Skills,
         ActiveTab::Prices,
@@ -27,6 +29,7 @@ impl ActiveTab {
     pub fn icon(self) -> &'static str {
         match self {
             ActiveTab::Overview => icons::SWORD,
+            ActiveTab::Stats => icons::CHART_BAR,
             ActiveTab::Gear => icons::BACKPACK,
             ActiveTab::Skills => icons::SPARKLE,
             ActiveTab::Prices => icons::COINS,
@@ -37,6 +40,7 @@ impl ActiveTab {
     pub fn label(self) -> &'static str {
         match self {
             ActiveTab::Overview => "Overview",
+            ActiveTab::Stats => "Stats",
             ActiveTab::Gear => "Inventory",
             ActiveTab::Skills => "Skills",
             ActiveTab::Prices => "Market",
@@ -46,7 +50,10 @@ impl ActiveTab {
 
     /// Tabs that need a live game connection to show anything.
     pub fn needs_game(self) -> bool {
-        matches!(self, ActiveTab::Overview | ActiveTab::Gear | ActiveTab::Skills)
+        matches!(
+            self,
+            ActiveTab::Overview | ActiveTab::Stats | ActiveTab::Gear | ActiveTab::Skills
+        )
     }
 }
 
@@ -212,6 +219,8 @@ pub enum UiAction {
     MoveTo(i32, String),
     /// Click (select) a target in the current room by index.
     ClickTarget(usize),
+    /// Switch to another top-level tab.
+    OpenTab(ActiveTab),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

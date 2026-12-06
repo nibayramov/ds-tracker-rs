@@ -122,6 +122,7 @@ pub struct TrackerApp {
     skill_category: Option<&'static str>,
     skill_selected: Option<String>,
     skill_group_by_category: bool,
+    stats_ui: tabs::stats::StatsUiState,
 
     // ── Redesign UI state ──
     /// Latest event, shown in the status bar.
@@ -246,6 +247,7 @@ impl TrackerApp {
             skill_category: None,
             skill_selected: None,
             skill_group_by_category: false,
+            stats_ui: tabs::stats::StatsUiState::default(),
             event: None,
             show_automation: false,
             confirm_clear_db: false,
@@ -267,7 +269,14 @@ impl TrackerApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Key;
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+        let keys = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ];
         ctx.input(|i| {
             if !i.modifiers.command {
                 return;
@@ -295,6 +304,9 @@ impl TrackerApp {
                             click_target(s.target_hwnd, t.click_x, t.click_y);
                         }
                     }
+                }
+                UiAction::OpenTab(tab) => {
+                    self.active_tab = tab;
                 }
             }
         }
@@ -340,6 +352,7 @@ impl eframe::App for TrackerApp {
                 match (&snap, self.active_tab) {
                     (None, tab) if tab.needs_game() => self.render_waiting(ui),
                     (Some(s), ActiveTab::Overview) => self.render_overview_tab(ui, s, wide),
+                    (Some(s), ActiveTab::Stats) => self.render_stats_tab(ui, s, wide),
                     (Some(s), ActiveTab::Gear) => self.render_gear_tab(ui, s),
                     (Some(s), ActiveTab::Skills) => self.render_skills_tab(ui, s),
                     (_, ActiveTab::Prices) => self.render_prices_tab(ui),

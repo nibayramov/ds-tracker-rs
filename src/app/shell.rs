@@ -22,6 +22,16 @@ impl TrackerApp {
                 .as_ref()
                 .filter(|s| !s.targets.is_empty())
                 .map(|s| s.targets.len().to_string()),
+            ActiveTab::Stats => self.snapshot.as_ref().and_then(|s| {
+                let timed = s.affects.iter().filter(|a| a.remaining_secs > 0).count();
+                if timed > 0 {
+                    Some(timed.to_string())
+                } else if !s.affects.is_empty() {
+                    Some(s.affects.len().to_string())
+                } else {
+                    None
+                }
+            }),
             ActiveTab::Gear => self.snapshot.as_ref().map(|s| {
                 let bag_w: i32 = self
                     .inventory_items
@@ -509,7 +519,7 @@ impl TrackerApp {
                         } else if wide {
                             label_nowrap(
                                 ui,
-                                small("Ctrl+1–5 tabs  •  Ctrl+F search", TEXT_FAINT),
+                                small("Ctrl+1–6 tabs  •  Ctrl+F search", TEXT_FAINT),
                             );
                         }
                     });

@@ -1,0 +1,140 @@
+//! Stats tab: comprehensive character & combat telemetry sheet.
+
+pub mod calc;
+mod panels;
+
+use eframe::egui::{self, Ui, Vec2};
+
+use crate::app::tabs::gear::detect_build;
+use crate::app::TrackerApp;
+use crate::reader::GameSnapshot;
+
+use calc::{compute_telemetry, StatsScenario};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatsSubTab {
+    #[default]
+    Combat,
+    Guilds,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatMatrixFilter {
+    #[default]
+    All,
+    Boosted,
+    Core,
+    Combat,
+    Resists,
+}
+
+impl StatMatrixFilter {
+    pub const ALL: [StatMatrixFilter; 5] = [
+        StatMatrixFilter::All,
+        StatMatrixFilter::Boosted,
+        StatMatrixFilter::Core,
+        StatMatrixFilter::Combat,
+        StatMatrixFilter::Resists,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StatMatrixFilter::All => "All",
+            StatMatrixFilter::Boosted => "Buffed",
+            StatMatrixFilter::Core => "Core",
+            StatMatrixFilter::Combat => "Combat",
+            StatMatrixFilter::Resists => "Resists",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct StatsUiState {
+    pub subtab: StatsSubTab,
+    pub scenario: StatsScenario,
+    pub matrix_filter: StatMatrixFilter,
+    pub guild_search: String,
+}
+
+impl TrackerApp {
+    pub(crate) fn render_stats_tab(&mut self, ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
+        let build = detect_build(snap);
+        let tel = compute_telemetry(snap, &self.inventory_items, &self.stats_ui.scenario);
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+
+                // 1. Hero Telemetry Strip (Vitals + End Damage + Effective HP)
+                panels::render_hero_telemetry(ui, snap, build.archetype.label(), &tel, wide);
+
+                // 2. Sub-tab switcher: Combat & Stats | Guilds
+                panels::render_stats_subtab_bar(ui, snap, &mut self.stats_ui.subtab);
+
+                if self.stats_ui.subtab == StatsSubTab::Guilds {
+                    panels::render_guilds_subtab(
+                        ui,
+                        snap,
+                        &mut self.stats_ui.guild_search,
+                        wide,
+                    );
+                    return;
+                }
+
+                // 3. Interactive Scenario / What-If Bar
+                panels::render_scenario_bar(ui, snap, &tel, &mut self.stats_ui.scenario);
+
+                // 3. Asymmetric 2-column workspace on wide screens (>= 860px)
+                let avail = ui.available_width();
+                if wide && avail >= 840.0 {
+                    let gap = 12.0;
+                    let left_w = ((avail - gap) * 0.58).floor();
+                    let right_w = (avail - gap - left_w).max(260.0);
+
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                panels::render_damage_panel(ui, &tel);
+                                panels::render_ehp_panel(ui, &tel);
+                                panels::render_stat_matrix_panel(
+                                    ui,
+                                    snap,
+                                    &tel,
+                                    &mut self.stats_ui.matrix_filter,
+                                );
+                            },
+                        );
+
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                panels::render_buffs_and_potions_panel(ui, &tel);
+                                panels::render_superpowers_panel(ui, &tel);
+                                panels::render_triggers_panel(ui, &tel);
+                            },
+                        );
+                    });
+                } else {
+                    panels::render_buffs_and_potions_panel(ui, &tel);
+                    panels::render_damage_panel(ui, &tel);
+                    panels::render_ehp_panel(ui, &tel);
+                    panels::render_superpowers_panel(ui, &tel);
+                    panels::render_triggers_panel(ui, &tel);
+                    panels::render_stat_matrix_panel(
+                        ui,
+                        snap,
+                        &tel,
+                        &mut self.stats_ui.matrix_filter,
+                    );
+                }
+            });
+    }
+}

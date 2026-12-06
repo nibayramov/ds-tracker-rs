@@ -10,7 +10,7 @@ use crate::ui::icons;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::*;
 
-use crate::app::state::UiAction;
+use crate::app::state::{ActiveTab, UiAction};
 use crate::app::TrackerApp;
 
 impl TrackerApp {
@@ -41,12 +41,12 @@ impl TrackerApp {
                             render_guilds_card(&mut cols[0], snap);
                         }
 
-                        render_stats_card(&mut cols[1], snap);
+                        render_stats_card(&mut cols[1], snap, &mut self.pending);
                     });
                 } else {
                     render_location_card(ui, snap, &mut self.pending);
                     render_targets_card(ui, snap, self.selected_target, &mut self.pending);
-                    render_stats_card(ui, snap);
+                    render_stats_card(ui, snap, &mut self.pending);
                     if !snap.guilds.is_empty() {
                         render_guilds_card(ui, snap);
                     }
@@ -293,12 +293,18 @@ fn render_targets_card(
     }
 }
 
-fn render_stats_card(ui: &mut Ui, snap: &GameSnapshot) {
+fn render_stats_card(ui: &mut Ui, snap: &GameSnapshot, actions: &mut Vec<UiAction>) {
     let s = &snap.stats;
     card_titled(
         ui,
         "Character Stats",
         |ui| {
+            if ghost_button(ui, format!("{} Details", icons::CHART_BAR), GOLD)
+                .on_hover_text("Open full Stats, End Damage, eHP, Buffs & Triggers (Ctrl+2)")
+                .clicked()
+            {
+                actions.push(UiAction::OpenTab(ActiveTab::Stats));
+            }
             if s.hp_total > 0 || s.mp_total > 0 {
                 pill(ui, format!("MP {}", s.mp_total), BLUE);
                 pill(ui, format!("HP {}", s.hp_total), RED);
