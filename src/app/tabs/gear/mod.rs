@@ -30,8 +30,12 @@ use cache::{gear_fingerprint, EvalKey};
 use model::GearSummary;
 use paperdoll::GEAR_PANE_WIDTH;
 
-/// Minimum content width for the side-by-side Paperdoll + Inventory workspace.
+/// Minimum content width for the 2-column Paperdoll + Inventory workspace.
 const SPLIT_BREAKPOINT: f32 = 740.0;
+/// Minimum content width for the 3-column Fullscreen workspace (Paperdoll | 5×N Inventory | Currencies & Insights).
+const WIDE_3COL_BREAKPOINT: f32 = 1080.0;
+/// Exact width for the 5-per-row Inventory pane (5×75px tiles + 4×10px gaps + card margins + scrollbar).
+const INV_PANE_WIDTH: f32 = 458.0;
 const PANE_GAP: f32 = 14.0;
 
 impl TrackerApp {
@@ -69,6 +73,8 @@ impl TrackerApp {
         };
         self.inv_cache
             .sync_eval(&self.inventory_items, &summary.canonical, eval_key);
+        self.inv_cache
+            .sync_valuation(&self.inventory_items, &self.price_db, self.inventory_gen);
         let upgrade_count = self.inv_cache.upgrade_count();
 
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
@@ -107,8 +113,73 @@ impl TrackerApp {
         );
 
         let avail = ui.available_size();
-        if avail.x >= SPLIT_BREAKPOINT {
-            // ── Wide Split Workspace: Left Gear Paperdoll | Right Inventory ──
+        if avail.x >= WIDE_3COL_BREAKPOINT {
+            // ── 3-Column Fullscreen Workspace: Paperdoll | 5-per-row Inventory | Currencies & Insights ──
+            let left_w = GEAR_PANE_WIDTH;
+            let center_w = INV_PANE_WIDTH;
+            let right_w = (avail.x - left_w - center_w - PANE_GAP * 2.0).max(280.0);
+            let pane_h = avail.y.max(200.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = PANE_GAP;
+
+                // Left pane: Paperdoll + Total Gear Bonuses
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, pane_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("gear_left_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.render_gear_pane(ui, snap, &summary, gear_fp);
+                            });
+                    },
+                );
+
+                // Center pane: Exact 5-per-row Inventory Grid + Weight Bar
+                ui.allocate_ui_with_layout(
+                    Vec2::new(center_w, pane_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("gear_center_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                let prev_hover = self.hovered_inv_target;
+                                self.render_inventory_view(
+                                    ui,
+                                    snap,
+                                    &summary.canonical,
+                                    summary.total_weight,
+                                    gear_fp,
+                                    false,
+                                );
+                                if self.hovered_inv_target != prev_hover {
+                                    ui.ctx().request_repaint();
+                                }
+                            });
+                    },
+                );
+
+                // Right pane: Currencies, Market Valuation & Bag Insights
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_w, pane_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("gear_right_sidebar_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                self.render_inventory_sidebar(ui, snap, summary.total_weight);
+                            });
+                    },
+                );
+            });
+        } else if avail.x >= SPLIT_BREAKPOINT {
+            // ── 2-Column Medium Workspace: Left Gear Paperdoll | Right Inventory ──
             let left_w = GEAR_PANE_WIDTH;
             let right_w = (avail.x - left_w - PANE_GAP).max(400.0);
             let pane_h = avail.y.max(200.0);
@@ -143,9 +214,11 @@ impl TrackerApp {
                                 let prev_hover = self.hovered_inv_target;
                                 self.render_inventory_view(
                                     ui,
+                                    snap,
                                     &summary.canonical,
-                                    snap.level,
+                                    summary.total_weight,
                                     gear_fp,
+                                    true,
                                 );
                                 if self.hovered_inv_target != prev_hover {
                                     ui.ctx().request_repaint();
@@ -199,9 +272,11 @@ impl TrackerApp {
                         GearSubTab::Equipped => self.render_gear_pane(ui, snap, &summary, gear_fp),
                         GearSubTab::Inventory => self.render_inventory_view(
                             ui,
+                            snap,
                             &summary.canonical,
-                            snap.level,
+                            summary.total_weight,
                             gear_fp,
+                            true,
                         ),
                     }
                 });

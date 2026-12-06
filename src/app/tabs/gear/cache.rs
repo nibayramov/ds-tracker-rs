@@ -32,6 +32,14 @@ pub(super) struct CachedInvItem {
     pub fallback_icon: &'static str,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct TopValuableItem {
+    pub name: String,
+    pub qty: usize,
+    pub unit_price: u64,
+    pub total_value: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct InventoryCache {
     eval_key: Option<EvalKey>,
@@ -39,6 +47,8 @@ pub(crate) struct InventoryCache {
     total_count: usize,
     equip_count: usize,
     upgrade_count: usize,
+    bag_weight: i32,
+    upgrade_indices: Vec<usize>,
 
     filter_dirty: bool,
     last_filter: Option<InvFilter>,
@@ -50,6 +60,7 @@ pub(crate) struct InventoryCache {
     est_sell_value: u64,
     priced_qty: usize,
     has_buy_order: Vec<bool>,
+    top_valuable: Vec<TopValuableItem>,
 }
 
 /// Fast FNV-1a fingerprint of equipped canonical slots so any gear swap or stat change
@@ -108,10 +119,15 @@ impl InventoryCache {
 
         self.entries.clear();
         self.entries.reserve(items.len());
+        self.upgrade_indices.clear();
         let mut equip_count = 0usize;
         let mut upgrade_count = 0usize;
+        let mut bag_weight = 0i32;
 
-        for item in items {
+        for (idx, item) in items.iter().enumerate() {
+            let qty = item.qty.max(1) as i32;
+            bag_weight = bag_weight.saturating_add(item.weight.max(0).saturating_mul(qty));
+
             let verdict = evaluate_inventory_item_cached(
                 item,
                 canonical,
@@ -123,6 +139,7 @@ impl InventoryCache {
                 equip_count += 1;
                 if v.status.is_any_upgrade() {
                     upgrade_count += 1;
+                    self.upgrade_indices.push(idx);
                 }
             }
 
@@ -161,6 +178,7 @@ impl InventoryCache {
         self.total_count = items.len();
         self.equip_count = equip_count;
         self.upgrade_count = upgrade_count;
+        self.bag_weight = bag_weight;
         self.eval_key = Some(key);
         self.filter_dirty = true;
         true
@@ -233,6 +251,16 @@ impl InventoryCache {
         self.upgrade_count
     }
 
+    #[inline]
+    pub fn bag_weight(&self) -> i32 {
+        self.bag_weight
+    }
+
+    #[inline]
+    pub fn upgrade_indices(&self) -> &[usize] {
+        &self.upgrade_indices
+    }
+
     /// Cached O(1)-per-frame inventory market valuation (highest buy order * qty).
     /// Recomputes only when `inv_gen` or `price_db.revision()` changes.
     pub fn sync_valuation(&mut self, items: &[InventoryItem], price_db: &PriceDb, inv_gen: u64) {
@@ -245,19 +273,47 @@ impl InventoryCache {
         let mut priced: usize = 0;
         self.has_buy_order.clear();
         self.has_buy_order.reserve(items.len());
+
+        let mut agg: std::collections::HashMap<i32, TopValuableItem> =
+            std::collections::HashMap::new();
         for item in items {
             if let Some(&price) = best_buys.get(&item.item_id) {
                 let qty = item.qty.max(1);
-                total = total.saturating_add(price.saturating_mul(qty as u64));
+                let val = price.saturating_mul(qty as u64);
+                total = total.saturating_add(val);
                 priced += qty;
                 self.has_buy_order.push(true);
+
+                agg.entry(item.item_id)
+                    .and_modify(|e| {
+                        e.qty = e.qty.saturating_add(qty);
+                        e.total_value = e.total_value.saturating_add(val);
+                    })
+                    .or_insert_with(|| TopValuableItem {
+                        name: item.base_name.clone(),
+                        qty,
+                        unit_price: price,
+                        total_value: val,
+                    });
             } else {
                 self.has_buy_order.push(false);
             }
         }
+        let mut top: Vec<TopValuableItem> = agg.into_values().collect();
+        top.sort_by(|a, b| {
+            b.total_value
+                .cmp(&a.total_value)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        top.truncate(8);
+        self.top_valuable = top;
         self.est_sell_value = total;
         self.priced_qty = priced;
         self.val_key = Some(key);
+    }
+
+    pub(super) fn top_valuable(&self) -> &[TopValuableItem] {
+        &self.top_valuable
     }
 
     pub fn has_buy_order(&self, idx: usize) -> bool {

@@ -12,7 +12,7 @@ use eframe::egui::{
 
 use crate::app::state::{HoverSlotKind, HoveredSlotHint, InvFilter, UiAction};
 use crate::app::TrackerApp;
-use crate::reader::{GearItem, InventoryItem};
+use crate::reader::{GameSnapshot, GearItem, InventoryItem};
 use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
@@ -32,54 +32,76 @@ impl TrackerApp {
     pub(super) fn render_inventory_view(
         &mut self,
         ui: &mut Ui,
+        snap: &GameSnapshot,
         canonical: &[Option<&GearItem>; 12],
-        player_level: i32,
+        equipped_weight: i32,
         gear_fp: u64,
+        show_inline_summary: bool,
     ) {
+        let player_level = snap.level;
         self.hovered_inv_target = None;
-        self.inv_cache
-            .sync_valuation(&self.inventory_items, &self.price_db, self.inventory_gen);
         let est_sell_value = self.inv_cache.est_sell_value();
         let priced_qty = self.inv_cache.priced_qty();
+        let bag_weight = self.inv_cache.bag_weight();
+        let total_weight = bag_weight + equipped_weight;
 
         let total_count = self.inv_cache.total_count();
         let equip_count = self.inv_cache.equip_count();
         let upgrade_count = self.inv_cache.upgrade_count();
 
-        // Inventory market value strip + quick Sync Markets button
-        let mut trigger_bag_sync = false;
-        card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                stat_tile(ui, "Inventory Value", gold(est_sell_value), BUY);
-                ui.add_space(16.0);
-                stat_tile(ui, "With Buy Orders", format!("{priced_qty} items"), TEXT);
+        // In 2-column or compact mode, show Market Value + Currencies inline above the grid.
+        // In 3-column fullscreen mode, these live in the dedicated Right Sidebar.
+        if show_inline_summary {
+            let mut trigger_bag_sync = false;
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    stat_tile(ui, "Inventory Value", gold(est_sell_value), BUY);
+                    ui.add_space(14.0);
+                    stat_tile(ui, "With Buy Orders", format!("{priced_qty} items"), TEXT);
+                    ui.add_space(14.0);
+                    stat_tile(ui, "Gold", gold(snap.gold), GOLD);
+                    if snap.bank_gold > 0 {
+                        ui.add_space(14.0);
+                        stat_tile(ui, "Bank", gold(snap.bank_gold), TEXT_DIM);
+                    }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let sync_lbl = if self.bag_sync_running {
-                        format!("Syncing {}/{}…", self.bag_sync_done, self.bag_sync_total)
-                    } else {
-                        format!("{} Sync Markets", icons::ARROWS_CLOCKWISE)
-                    };
-                    if primary_button(ui, &sync_lbl, !self.bag_sync_running)
-                        .on_hover_text(
-                            "Fetch live Buy Orders & prices from darkswords.net for your inventory",
-                        )
-                        .clicked()
-                    {
-                        trigger_bag_sync = true;
-                    }
-                    if self.bag_sync_running {
-                        ui.spinner();
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let sync_lbl = if self.bag_sync_running {
+                            format!("Syncing {}/{}…", self.bag_sync_done, self.bag_sync_total)
+                        } else {
+                            format!("{} Sync Markets", icons::ARROWS_CLOCKWISE)
+                        };
+                        if primary_button(ui, &sync_lbl, !self.bag_sync_running)
+                            .on_hover_text(
+                                "Fetch live Buy Orders & prices from darkswords.net for your inventory",
+                            )
+                            .clicked()
+                        {
+                            trigger_bag_sync = true;
+                        }
+                        if self.bag_sync_running {
+                            ui.spinner();
+                        }
+                    });
                 });
+                if !snap.currencies.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        for (cname, val) in &snap.currencies {
+                            let col = currency_accent(cname);
+                            pill(ui, &format!("{cname}: {}", fmt_u64(*val)), col);
+                        }
+                    });
+                }
+                if !self.bag_sync_progress.is_empty() {
+                    ui.add_space(4.0);
+                    label_trunc(ui, small(&self.bag_sync_progress, TEAL));
+                }
             });
-            if !self.bag_sync_progress.is_empty() {
-                ui.add_space(4.0);
-                label_trunc(ui, small(&self.bag_sync_progress, TEAL));
+            if trigger_bag_sync {
+                self.start_bag_market_sync();
             }
-        });
-        if trigger_bag_sync {
-            self.start_bag_market_sync();
         }
 
         // Filter bar + Search
@@ -287,6 +309,271 @@ impl TrackerApp {
                 }
             }
         });
+
+        // Weight footer bar matching in-game Inventory footer
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} Weight", icons::BACKPACK))
+                        .size(12.0)
+                        .color(TEXT_DIM),
+                );
+                ui.label(
+                    RichText::new(format!("{total_weight}"))
+                        .size(13.5)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(small(
+                        format!("Bag {bag_weight}  ·  Gear {equipped_weight}"),
+                        TEXT_DIM,
+                    ));
+                });
+            });
+        });
+    }
+
+    /// Fullscreen 3rd-column sidebar: Currencies, Market Valuation & Sync, Upgrades & Top Loot.
+    pub(super) fn render_inventory_sidebar(
+        &mut self,
+        ui: &mut Ui,
+        snap: &GameSnapshot,
+        equipped_weight: i32,
+    ) {
+        let est_sell_value = self.inv_cache.est_sell_value();
+        let priced_qty = self.inv_cache.priced_qty();
+        let bag_weight = self.inv_cache.bag_weight();
+        let total_weight = bag_weight + equipped_weight;
+
+        // 1. Currencies Card (matching in-game Inventory left panel)
+        card(ui, |ui| {
+            section_title(ui, "CURRENCIES");
+            ui.add_space(4.0);
+
+            // Primary gold balances
+            currency_row(ui, "Gold", snap.gold, GOLD, true);
+            currency_row(ui, "Bank Gold", snap.bank_gold, Color32::from_rgb(230, 195, 110), false);
+            if snap.bank_gold > 0 {
+                let combined = snap.gold.saturating_add(snap.bank_gold);
+                ui.horizontal(|ui| {
+                    ui.label(small("Total Gold", TEXT_FAINT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(small(gold(combined), TEXT_DIM));
+                    });
+                });
+            }
+
+            if !snap.currencies.is_empty() {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                for (cname, val) in &snap.currencies {
+                    currency_row(ui, cname, *val, currency_accent(cname), false);
+                }
+            }
+        });
+
+        // 2. Market Valuation & Weight Card
+        let mut trigger_bag_sync = false;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                section_title(ui, "BAG VALUATION");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let sync_lbl = if self.bag_sync_running {
+                        format!("Syncing {}/{}…", self.bag_sync_done, self.bag_sync_total)
+                    } else {
+                        format!("{} Sync Markets", icons::ARROWS_CLOCKWISE)
+                    };
+                    if primary_button(ui, &sync_lbl, !self.bag_sync_running)
+                        .on_hover_text(
+                            "Fetch live Buy Orders & prices from darkswords.net for your inventory",
+                        )
+                        .clicked()
+                    {
+                        trigger_bag_sync = true;
+                    }
+                    if self.bag_sync_running {
+                        ui.spinner();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                stat_tile(ui, "Est. Sell Value", gold(est_sell_value), BUY);
+                ui.add_space(18.0);
+                stat_tile(ui, "With Buy Orders", format!("{priced_qty} items"), TEXT);
+                ui.add_space(18.0);
+                stat_tile(
+                    ui,
+                    "Carried Weight",
+                    format!("{total_weight}"),
+                    TEXT,
+                );
+            });
+            if !self.bag_sync_progress.is_empty() {
+                ui.add_space(4.0);
+                label_trunc(ui, small(&self.bag_sync_progress, TEAL));
+            }
+        });
+        if trigger_bag_sync {
+            self.start_bag_market_sync();
+        }
+
+        // 3. Upgrade Candidates Card (only shown when upgrades exist)
+        let upgrade_indices: Vec<usize> = self
+            .inv_cache
+            .upgrade_indices()
+            .iter()
+            .copied()
+            .take(6)
+            .collect();
+        if !upgrade_indices.is_empty() {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    section_title(ui, &format!("UPGRADES ({})", self.inv_cache.upgrade_count()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .link(small("Filter", GREEN))
+                            .on_hover_text("Show only upgrades in the inventory grid")
+                            .clicked()
+                        {
+                            self.inv_filter = InvFilter::Upgrades;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                for idx in upgrade_indices {
+                    let Some(item) = self.inventory_items.get(idx) else {
+                        continue;
+                    };
+                    let cached = self.inv_cache.entry(idx);
+                    let Some(ref v) = cached.verdict else {
+                        continue;
+                    };
+                    let (badge, col) = match v.status {
+                        UpgradeStatus::Upgrade => ("Upgrade".to_string(), GREEN),
+                        UpgradeStatus::FutureUpgrade { req_level } => {
+                            (format!("Lvl {req_level}"), AMBER)
+                        }
+                        UpgradeStatus::NotUpgrade => continue,
+                    };
+                    let slot_lbl = v.slot.label();
+                    ui.horizontal(|ui| {
+                        let resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&item.base_name).size(12.0).color(TEXT),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            if let Some(slot_idx) = v.canonical_idx {
+                                self.selected_gear_slot = Some(slot_idx);
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            pill(ui, &badge, col);
+                            ui.label(small(slot_lbl, TEXT_DIM));
+                        });
+                    });
+                }
+            });
+        }
+
+        // 4. Top Valuable Loot Card (sorted by total buy-order value)
+        let top_items: Vec<_> = self.inv_cache.top_valuable().to_vec();
+        if !top_items.is_empty() {
+            card(ui, |ui| {
+                section_title(ui, "TOP VALUABLE LOOT");
+                ui.add_space(4.0);
+                for entry in &top_items {
+                    ui.horizontal(|ui| {
+                        let qty_str = if entry.qty > 1 {
+                            format!(" ×{}", entry.qty)
+                        } else {
+                            String::new()
+                        };
+                        let resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}{qty_str}", entry.name))
+                                        .size(12.0)
+                                        .color(TEXT),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "Best Buy Order: {} each — click to search market",
+                                gold(entry.unit_price)
+                            ));
+                        if resp.clicked() {
+                            self.pending.push(UiAction::WebSearch(entry.name.clone()));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(gold(entry.total_value))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(BUY),
+                            );
+                        });
+                    });
+                }
+            });
+        }
+    }
+}
+
+fn currency_row(ui: &mut Ui, name: &str, amount: u64, accent: Color32, bold: bool) {
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
+        ui.painter()
+            .circle_filled(dot_rect.center(), 3.2, accent);
+        ui.label(RichText::new(name).size(12.5).color(if bold { TEXT } else { TEXT_DIM }));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let txt = if bold {
+                RichText::new(fmt_u64(amount)).size(13.0).strong().color(accent)
+            } else {
+                RichText::new(fmt_u64(amount)).size(12.5).color(TEXT)
+            };
+            ui.label(txt);
+        });
+    });
+}
+
+fn fmt_u64(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn currency_accent(name: &str) -> Color32 {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("emerald") {
+        GREEN
+    } else if lower.contains("ruby") {
+        Color32::from_rgb(235, 78, 120)
+    } else if lower.contains("sapphire") {
+        BLUE
+    } else if lower.contains("platinum") || lower.contains("palladium") {
+        Color32::from_rgb(185, 210, 235)
+    } else if lower.contains("gold") || lower.contains("coin") || lower.contains("ticket") {
+        GOLD
+    } else if lower.contains("achievement") || lower.contains("honor") {
+        TEAL
+    } else {
+        AMBER
     }
 }
 
