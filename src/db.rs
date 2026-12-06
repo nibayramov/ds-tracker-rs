@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::bestiary::mob_variant_key;
 use crate::world_db::strip_mob_flags;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS locations (
     kingdom       TEXT    NOT NULL DEFAULT '',
     world         TEXT    NOT NULL DEFAULT '',
     visits        INTEGER NOT NULL DEFAULT 1,
-    last_seen     INTEGER NOT NULL DEFAULT 0
+    last_seen     INTEGER NOT NULL DEFAULT 0,
+    marker        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS mobs (
@@ -299,6 +300,12 @@ impl TrackerDb {
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA_SQL)?;
     let ver: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if ver < 2 {
+        let _ = conn.execute(
+            "ALTER TABLE locations ADD COLUMN marker INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+    }
     if ver < SCHEMA_VERSION {
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     }

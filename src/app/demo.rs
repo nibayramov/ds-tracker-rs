@@ -109,6 +109,7 @@ pub fn install(app: &mut TrackerApp) {
             region: "Elderwood Forest".into(),
             kingdom: "Sylvaran".into(),
             world: "Arkadia".into(),
+            marker: 0,
         },
         stats,
         vitals: VitalsInfo {

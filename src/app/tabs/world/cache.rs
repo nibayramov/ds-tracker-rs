@@ -116,6 +116,7 @@ pub struct UnifiedTerritory {
     pub max_level: i32,
     pub mobs: Vec<TerritoryMobEntry>,
     pub tile_mobs: HashMap<i32, Vec<String>>,
+    pub tile_shops: HashMap<i32, Vec<String>>,
     pub notable_drops: Vec<UnifiedDrop>,
     pub min_x: i32,
     pub max_x: i32,
@@ -487,6 +488,7 @@ impl WorldIndexCache {
         }
 
         // 3. Build UnifiedTerritory list
+        let shops_by_loc = prices.shop_names_by_location();
         let mut tmap: BTreeMap<String, UnifiedTerritory> = BTreeMap::new();
         for l in world.locations.values() {
             let rname = if !l.region.is_empty() {
@@ -505,6 +507,7 @@ impl WorldIndexCache {
                 max_level: 0,
                 mobs: Vec::new(),
                 tile_mobs: HashMap::new(),
+                tile_shops: HashMap::new(),
                 notable_drops: Vec::new(),
                 min_x: i32::MAX,
                 max_x: i32::MIN,
@@ -519,6 +522,9 @@ impl WorldIndexCache {
             grp.max_x = grp.max_x.max(l.x);
             grp.min_y = grp.min_y.min(l.y);
             grp.max_y = grp.max_y.max(l.y);
+            if let Some(shops) = shops_by_loc.get(&l.location_id) {
+                grp.tile_shops.insert(l.location_id, shops.clone());
+            }
             grp.tiles.push(l.clone());
         }
 
@@ -538,6 +544,7 @@ impl WorldIndexCache {
                     max_level: 0,
                     mobs: Vec::new(),
                     tile_mobs: HashMap::new(),
+                    tile_shops: HashMap::new(),
                     notable_drops: Vec::new(),
                     min_x: 0,
                     max_x: 0,
@@ -591,6 +598,9 @@ impl WorldIndexCache {
         }
 
         for mut grp in tmap.into_values() {
+            if grp.total_visits == 0 && grp.mobs.is_empty() {
+                continue;
+            }
             if grp.tiles.is_empty() {
                 grp.min_x = 0;
                 grp.max_x = 0;

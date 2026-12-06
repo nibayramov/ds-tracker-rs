@@ -17,6 +17,7 @@ pub struct TrackedLocation {
     pub world: String,
     pub visits: u32,
     pub last_seen: u64,
+    pub marker: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +50,7 @@ pub struct WorldDb {
     pub mobs: HashMap<(String, i32), MobSighting>, // (mob_name, location_id)
     pub drops: HashMap<(String, i32), DropRecord>, // (mob_name, item_id)
     codex_loaded: bool,
+    map_tiles_loaded: bool,
     pub generation: u64,
 }
 
@@ -83,6 +85,7 @@ impl WorldDb {
             mobs: HashMap::new(),
             drops: HashMap::new(),
             codex_loaded: false,
+            map_tiles_loaded: false,
             generation: 1,
         };
         world.load_all();
@@ -92,7 +95,7 @@ impl WorldDb {
     fn load_all(&mut self) {
         self.db.with_conn(|conn| {
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT location_id, location_name, x, y, region, kingdom, world, visits, last_seen
+                "SELECT location_id, location_name, x, y, region, kingdom, world, visits, last_seen, marker
                  FROM locations",
             ) {
                 if let Ok(rows) = stmt.query_map([], |row| {
@@ -106,6 +109,7 @@ impl WorldDb {
                         world: row.get(6)?,
                         visits: row.get::<_, i64>(7)? as u32,
                         last_seen: row.get::<_, i64>(8)? as u64,
+                        marker: row.get::<_, i32>(9).unwrap_or(0),
                     })
                 }) {
                     for loc in rows.flatten() {
@@ -164,8 +168,8 @@ impl WorldDb {
         self.db.with_conn(|conn| {
             let _ = conn.execute(
                 "INSERT INTO locations
-                 (location_id, location_name, x, y, region, kingdom, world, visits, last_seen)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 (location_id, location_name, x, y, region, kingdom, world, visits, last_seen, marker)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(location_id) DO UPDATE SET
                     location_name = excluded.location_name,
                     x = excluded.x,
@@ -174,7 +178,8 @@ impl WorldDb {
                     kingdom = excluded.kingdom,
                     world = excluded.world,
                     visits = excluded.visits,
-                    last_seen = excluded.last_seen",
+                    last_seen = excluded.last_seen,
+                    marker = excluded.marker",
                 params![
                     l.location_id,
                     l.location_name,
@@ -185,8 +190,53 @@ impl WorldDb {
                     l.world,
                     l.visits as i64,
                     l.last_seen as i64,
+                    l.marker,
                 ],
             );
+        });
+    }
+
+    fn upsert_locations(&self, ids: &[i32]) {
+        self.db.with_conn(|conn| {
+            let Ok(tx) = conn.transaction() else {
+                return;
+            };
+            {
+                let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO locations
+                     (location_id, location_name, x, y, region, kingdom, world, visits, last_seen, marker)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(location_id) DO UPDATE SET
+                        location_name = excluded.location_name,
+                        x = excluded.x,
+                        y = excluded.y,
+                        region = excluded.region,
+                        kingdom = excluded.kingdom,
+                        world = excluded.world,
+                        visits = excluded.visits,
+                        last_seen = excluded.last_seen,
+                        marker = excluded.marker",
+                ) else {
+                    return;
+                };
+                for &id in ids {
+                    if let Some(l) = self.locations.get(&id) {
+                        let _ = stmt.execute(params![
+                            l.location_id,
+                            l.location_name,
+                            l.x,
+                            l.y,
+                            l.region,
+                            l.kingdom,
+                            l.world,
+                            l.visits as i64,
+                            l.last_seen as i64,
+                            l.marker,
+                        ]);
+                    }
+                }
+            }
+            let _ = tx.commit();
         });
     }
 
@@ -316,6 +366,73 @@ impl WorldDb {
         }
     }
 
+    pub fn map_tiles_loaded(&self) -> bool {
+        self.map_tiles_loaded
+    }
+
+    pub fn ingest_map_tiles(&mut self, tiles: &[LocationInfo]) {
+        if self.map_tiles_loaded || tiles.is_empty() {
+            return;
+        }
+        self.map_tiles_loaded = true;
+        let mut changed_ids = Vec::new();
+        for t in tiles {
+            if t.location_id <= 0 {
+                continue;
+            }
+            match self.locations.get_mut(&t.location_id) {
+                Some(e) => {
+                    let mut touched = false;
+                    if e.marker != t.marker {
+                        e.marker = t.marker;
+                        touched = true;
+                    }
+                    if e.location_name.is_empty() && !t.location_name.is_empty() {
+                        e.location_name = t.location_name.clone();
+                        touched = true;
+                    }
+                    if e.region.is_empty() && !t.region.is_empty() {
+                        e.region = t.region.clone();
+                        touched = true;
+                    }
+                    if e.kingdom.is_empty() && !t.kingdom.is_empty() {
+                        e.kingdom = t.kingdom.clone();
+                        touched = true;
+                    }
+                    if e.world.is_empty() && !t.world.is_empty() {
+                        e.world = t.world.clone();
+                        touched = true;
+                    }
+                    if touched {
+                        changed_ids.push(t.location_id);
+                    }
+                }
+                None => {
+                    self.locations.insert(
+                        t.location_id,
+                        TrackedLocation {
+                            location_id: t.location_id,
+                            location_name: t.location_name.clone(),
+                            x: t.x,
+                            y: t.y,
+                            region: t.region.clone(),
+                            kingdom: t.kingdom.clone(),
+                            world: t.world.clone(),
+                            visits: 0,
+                            last_seen: 0,
+                            marker: t.marker,
+                        },
+                    );
+                    changed_ids.push(t.location_id);
+                }
+            }
+        }
+        if !changed_ids.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+            self.upsert_locations(&changed_ids);
+        }
+    }
+
     pub fn record_location_visit(&mut self, loc: &LocationInfo) {
         if loc.location_id == 0 || loc.location_name.is_empty() {
             return;
@@ -331,6 +448,9 @@ impl WorldDb {
                 e.region = loc.region.clone();
                 e.kingdom = loc.kingdom.clone();
                 e.world = loc.world.clone();
+                if loc.marker != 0 {
+                    e.marker = loc.marker;
+                }
             }
             None => {
                 self.locations.insert(
@@ -345,6 +465,7 @@ impl WorldDb {
                         world: loc.world.clone(),
                         visits: 1,
                         last_seen: ts,
+                        marker: loc.marker,
                     },
                 );
             }

@@ -379,6 +379,24 @@ impl PriceDb {
         self.revision
     }
 
+    /// Map of `location_id -> unique scanned shop names` for map markers.
+    pub fn shop_names_by_location(&self) -> HashMap<i32, Vec<String>> {
+        let mut by_loc: HashMap<i32, Vec<String>> = HashMap::new();
+        for e in self.entries.values() {
+            if e.location_id <= 0 || e.shop_name.is_empty() {
+                continue;
+            }
+            let list = by_loc.entry(e.location_id).or_default();
+            if !list.iter().any(|n| n.eq_ignore_ascii_case(&e.shop_name)) {
+                list.push(e.shop_name.clone());
+            }
+        }
+        for list in by_loc.values_mut() {
+            list.sort_by_key(|s| s.to_lowercase());
+        }
+        by_loc
+    }
+
     /// Rebuild the O(1) per-item market summary index from `self.entries`.
     fn rebuild_market_index(&mut self) {
         self.market_index.clear();

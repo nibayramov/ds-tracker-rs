@@ -34,6 +34,7 @@ pub struct LocationInfo {
     pub region: String,
     pub kingdom: String,
     pub world: String,
+    pub marker: i32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1380,6 +1381,83 @@ impl DarkSwordsReader {
         out
     }
 
+    /// Read all map locations and their built-in marker IDs (`TDSLoc + 0x78`) from `TDSMap + 0x0C`.
+    pub fn read_map_tiles(&self) -> Vec<LocationInfo> {
+        let mut out = Vec::new();
+        let Some(&ds_map) = self.globals.get("TDSMap") else {
+            return out;
+        };
+        let loc_list = self.read_u32(ds_map + 0x0C);
+        if loc_list == 0 {
+            return out;
+        }
+        let flist = self.read_u32(loc_list + 4);
+        let fcount = self.read_u32(loc_list + 8) as usize;
+        if flist == 0 || fcount == 0 || fcount > 40_000 {
+            return out;
+        }
+        let raw_ptrs = self.read_mem(flist, fcount * 4);
+        let mut region_cache: HashMap<u32, (i32, String, String, String)> = HashMap::new();
+
+        for chunk in raw_ptrs.chunks_exact(4) {
+            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if p < 0x10000 {
+                continue;
+            }
+            let buf = self.read_mem(p, 0x7C);
+            if buf.len() < 0x7C {
+                continue;
+            }
+            let location_id = i32::from_le_bytes([buf[0x04], buf[0x05], buf[0x06], buf[0x07]]);
+            if location_id <= 0 {
+                continue;
+            }
+            let name_ptr = u32::from_le_bytes([buf[0x10], buf[0x11], buf[0x12], buf[0x13]]);
+            let ds_reg = u32::from_le_bytes([buf[0x1C], buf[0x1D], buf[0x1E], buf[0x1F]]);
+            let x = i32::from_le_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]);
+            let y = i32::from_le_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]);
+            let marker = i32::from_le_bytes([buf[0x78], buf[0x79], buf[0x7A], buf[0x7B]]);
+
+            let location_name = self.read_wstr(name_ptr).unwrap_or_default();
+            let (region_id, region, kingdom, world) = if ds_reg > 0x10000 {
+                region_cache
+                    .entry(ds_reg)
+                    .or_insert_with(|| {
+                        let rid = self.read_i32(ds_reg + 0x04);
+                        let reg = self
+                            .read_wstr(self.read_u32(ds_reg + 0x10))
+                            .unwrap_or_default();
+                        let kng = self
+                            .read_wstr(self.read_u32(ds_reg + 0x18))
+                            .unwrap_or_default();
+                        let wld = self
+                            .read_wstr(self.read_u32(ds_reg + 0x20))
+                            .unwrap_or_default();
+                        (rid, reg, kng, wld)
+                    })
+                    .clone()
+            } else {
+                (0, String::new(), String::new(), String::new())
+            };
+
+            if region.is_empty() && location_name.is_empty() {
+                continue;
+            }
+            out.push(LocationInfo {
+                location_id,
+                location_name,
+                x,
+                y,
+                region_id,
+                region,
+                kingdom,
+                world,
+                marker,
+            });
+        }
+        out
+    }
+
     fn parse_item_entry(&self, ip: u32) -> CachedGearMeta {
         let raw_text = self
             .read_wstr(self.read_u32(ip + 0x08))
@@ -1746,6 +1824,7 @@ impl DarkSwordsReader {
                         self.read_wstr(self.read_u32(ds_loc + 0x10)).unwrap_or_default();
                     location.x = self.read_i32(ds_loc + 0x24);
                     location.y = self.read_i32(ds_loc + 0x28);
+                    location.marker = self.read_i32(ds_loc + 0x78);
                 }
                 if ds_reg != 0 {
                     location.region_id = self.read_i32(ds_reg + 0x04);

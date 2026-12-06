@@ -13,10 +13,148 @@ use eframe::egui::{
 
 use crate::app::tabs::gear::{draw_item_sprite_box, draw_rarity_sheen};
 use crate::bestiary::MobTemperament;
+use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
+use crate::world_db::TrackedLocation;
 
 use super::cache::UnifiedTerritory;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum TileMarker {
+    Shop,
+    PlayerShop,
+    Alchemist,
+    Bank,
+    Guild,
+    Inn,
+    Tavern,
+    Library,
+    Respawn,
+    Quest,
+    Dock,
+    Altar,
+    Arena,
+    Board,
+    Dump,
+}
+
+impl TileMarker {
+    pub fn classify(tile: &TrackedLocation, has_scanned_shop: bool) -> Option<Self> {
+        let from_id = match tile.marker {
+            5 | 23 => Some(Self::Shop),
+            11 | 12 => Some(Self::Alchemist),
+            13 => Some(Self::Bank),
+            3 | 27 | 30 => Some(Self::Guild),
+            15 => Some(Self::Inn),
+            14 => Some(Self::Tavern),
+            8 => Some(Self::Library),
+            1 => Some(Self::Respawn),
+            31 => Some(Self::Quest),
+            16 | 29 => Some(Self::Dock),
+            18 | 19 | 33 | 34 => Some(Self::Altar),
+            26 => Some(Self::Arena),
+            37 => Some(Self::Board),
+            10 => Some(Self::Dump),
+            _ => None,
+        };
+        if from_id.is_some() {
+            return from_id;
+        }
+        if has_scanned_shop {
+            return Some(Self::PlayerShop);
+        }
+        let lower = tile.location_name.trim().to_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        if lower == "bank" || lower.ends_with(" bank") {
+            Some(Self::Bank)
+        } else if lower.contains("alchemist") || lower.contains("laboratory") {
+            Some(Self::Alchemist)
+        } else if lower == "tavern" || lower.ends_with(" tavern") || lower.ends_with(" bar") {
+            Some(Self::Tavern)
+        } else if lower == "inn" || lower.ends_with(" inn") || lower.ends_with(" hotel") {
+            Some(Self::Inn)
+        } else if lower == "guild" || lower.ends_with(" guild") {
+            Some(Self::Guild)
+        } else if lower == "library" || lower.contains("scribe") {
+            Some(Self::Library)
+        } else if lower.contains("shop") || lower.contains("store") {
+            Some(Self::Shop)
+        } else if lower == "dump" || lower.ends_with(" dump") || lower.contains("trash") {
+            Some(Self::Dump)
+        } else if lower.contains("stairway to heaven") || lower.contains("stairways to heaven") {
+            Some(Self::Respawn)
+        } else if lower.starts_with("dock") {
+            Some(Self::Dock)
+        } else if lower == "arena" {
+            Some(Self::Arena)
+        } else {
+            None
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Shop => icons::STOREFRONT,
+            Self::PlayerShop => icons::COINS,
+            Self::Alchemist => icons::FLASK,
+            Self::Bank => icons::BANK,
+            Self::Guild => icons::SHIELD,
+            Self::Inn => icons::HOUSE,
+            Self::Tavern => icons::BEER_STEIN,
+            Self::Library => icons::SCROLL,
+            Self::Respawn => icons::SKULL,
+            Self::Quest => icons::QUESTION,
+            Self::Dock => icons::ANCHOR,
+            Self::Altar => icons::SPARKLE,
+            Self::Arena => icons::SWORD,
+            Self::Board => icons::SIGNPOST,
+            Self::Dump => icons::TRASH,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shop => "Shop",
+            Self::PlayerShop => "Player Shop",
+            Self::Alchemist => "Alchemist",
+            Self::Bank => "Bank",
+            Self::Guild => "Guild",
+            Self::Inn => "Inn",
+            Self::Tavern => "Tavern",
+            Self::Library => "Library",
+            Self::Respawn => "Respawn",
+            Self::Quest => "Quest / NPC",
+            Self::Dock => "Dock",
+            Self::Altar => "Altar",
+            Self::Arena => "Arena",
+            Self::Board => "Notice / Hall",
+            Self::Dump => "Dump",
+        }
+    }
+
+    pub fn color(self) -> Color32 {
+        match self {
+            Self::Shop => GOLD,
+            Self::PlayerShop => Color32::from_rgb(0xFC, 0xD3, 0x4D),
+            Self::Alchemist => GREEN,
+            Self::Bank => Color32::from_rgb(0xFB, 0xBF, 0x24),
+            Self::Guild => VIOLET,
+            Self::Inn => Color32::from_rgb(0xFB, 0x92, 0x3C),
+            Self::Tavern => Color32::from_rgb(0xF9, 0x73, 0x16),
+            Self::Library => Color32::from_rgb(0x38, 0xBD, 0xF8),
+            Self::Respawn => Color32::from_rgb(0xE2, 0xE8, 0xF0),
+            Self::Quest => Color32::from_rgb(0x84, 0xCC, 0x16),
+            Self::Dock => BLUE,
+            Self::Altar => Color32::from_rgb(0xC0, 0x84, 0xFC),
+            Self::Arena => RED,
+            Self::Board => Color32::from_rgb(0xD6, 0xB4, 0x83),
+            Self::Dump => TEXT_DIM,
+        }
+    }
+}
 
 pub fn format_level_range(min_lvl: i32, max_lvl: i32) -> Option<String> {
     if min_lvl <= 0 {
@@ -287,7 +425,7 @@ pub fn draw_territory_map(
     }
 
     let tile_sz = if interactive {
-        (cell * (step as f32) * 0.64).clamp(6.0, 14.0)
+        (cell * (step as f32) * 0.76).clamp(8.0, 20.0)
     } else {
         (cell * (step as f32) * 0.62).clamp(2.5, 5.5)
     };
@@ -319,31 +457,77 @@ pub fn draw_territory_map(
         let is_cur = current_loc_id > 0 && t.location_id == current_loc_id;
         let is_hl = highlight_tiles.contains(&t.location_id);
         let has_mobs = territory.tile_mobs.contains_key(&t.location_id);
+        let has_shop = territory.tile_shops.contains_key(&t.location_id);
+        let marker = TileMarker::classify(t, has_shop);
         let is_hov = hovered_idx == Some(idx);
-
-        let col = if is_cur {
-            TEAL
-        } else if is_hl {
-            GOLD
-        } else if has_mobs {
-            AMBER
-        } else {
-            mix(BORDER_HI, BLUE, 0.45)
-        };
+        let visited = t.visits > 0;
 
         let sz = if is_cur || is_hl || is_hov {
             tile_sz + 2.0
+        } else if interactive && marker.is_some() {
+            (tile_sz + 1.0).min(21.0)
         } else {
             tile_sz
         };
         let tr = Rect::from_center_size(pos, Vec2::splat(sz));
 
-        if is_cur || is_hl || is_hov {
-            p.rect_filled(tr.expand(2.5), CornerRadius::same(4), col.gamma_multiply(0.28));
+        if let Some(mk) = marker {
+            let mcol = mk.color();
+            if is_cur {
+                p.rect_filled(tr.expand(2.5), CornerRadius::same(4), TEAL.gamma_multiply(0.32));
+            } else if is_hl || is_hov {
+                p.rect_filled(tr.expand(2.5), CornerRadius::same(4), mcol.gamma_multiply(0.30));
+            }
+            if interactive && sz >= 10.0 {
+                let bg = if is_cur {
+                    mix(Color32::from_rgb(0x0D, 0x10, 0x18), TEAL, 0.28)
+                } else {
+                    mix(Color32::from_rgb(0x0D, 0x10, 0x18), mcol, 0.22)
+                };
+                p.rect_filled(tr, tile_cr, bg);
+                p.rect_stroke(
+                    tr,
+                    tile_cr,
+                    Stroke::new(if is_cur { 1.6_f32 } else { 1.2_f32 }, if is_cur { TEAL } else { mcol }),
+                    StrokeKind::Inside,
+                );
+                let icon_sz = (sz * 0.72).clamp(8.5, 14.5);
+                p.text(
+                    pos,
+                    Align2::CENTER_CENTER,
+                    mk.icon(),
+                    FontId::proportional(icon_sz),
+                    mcol,
+                );
+            } else {
+                p.rect_filled(tr, tile_cr, if is_cur { TEAL } else { mcol });
+            }
+        } else {
+            let col = if is_cur {
+                TEAL
+            } else if is_hl {
+                GOLD
+            } else if has_mobs {
+                AMBER
+            } else if visited {
+                mix(BORDER_HI, BLUE, 0.45)
+            } else {
+                Color32::from_rgb(0x23, 0x28, 0x36)
+            };
+
+            if is_cur || is_hl || is_hov {
+                p.rect_filled(tr.expand(2.5), CornerRadius::same(4), col.gamma_multiply(0.28));
+            }
+            p.rect_filled(tr, tile_cr, col);
         }
-        p.rect_filled(tr, tile_cr, col);
+
         if is_hov {
-            p.rect_stroke(tr.expand(1.0), CornerRadius::same(4), Stroke::new(1.3_f32, TEXT), StrokeKind::Outside);
+            p.rect_stroke(
+                tr.expand(1.0),
+                CornerRadius::same(4),
+                Stroke::new(1.3_f32, TEXT),
+                StrokeKind::Outside,
+            );
         }
     }
 
@@ -352,15 +536,37 @@ pub fn draw_territory_map(
             if let Some(idx) = hovered_idx {
                 let t = &territory.tiles[idx];
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let has_shop = territory.tile_shops.contains_key(&t.location_id);
+                let marker = TileMarker::classify(t, has_shop);
                 let mobs_here = territory
                     .tile_mobs
                     .get(&t.location_id)
                     .map(|v| v.join(", "))
                     .unwrap_or_default();
-                let mut tip = format!(
-                    "#{}  {}\nCoords: ({}, {})  |  {} visits",
-                    t.location_id, t.location_name, t.x, t.y, t.visits
-                );
+                let shops_here = territory
+                    .tile_shops
+                    .get(&t.location_id)
+                    .map(|v| v.join(", "))
+                    .unwrap_or_default();
+                let mut tip = if let Some(mk) = marker {
+                    format!(
+                        "#{}  {}  [{}]\nCoords: ({}, {})  |  {} visits",
+                        t.location_id,
+                        t.location_name,
+                        mk.label(),
+                        t.x,
+                        t.y,
+                        t.visits
+                    )
+                } else {
+                    format!(
+                        "#{}  {}\nCoords: ({}, {})  |  {} visits",
+                        t.location_id, t.location_name, t.x, t.y, t.visits
+                    )
+                };
+                if !shops_here.is_empty() {
+                    tip.push_str(&format!("\nScanned shops: {shops_here}"));
+                }
                 if !mobs_here.is_empty() {
                     tip.push_str(&format!("\nMobs: {mobs_here}"));
                 }

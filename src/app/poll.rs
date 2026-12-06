@@ -171,6 +171,9 @@ impl TrackerApp {
                     if self.last_shop_poll.elapsed() >= Duration::from_millis(500) {
                         self.last_shop_poll = Instant::now();
                         self.world_db.ingest_codex_drops(&r.read_known_drops());
+                        if !self.world_db.map_tiles_loaded() {
+                            self.world_db.ingest_map_tiles(&r.read_map_tiles());
+                        }
                         if let Some(shop) = r.read_shop() {
                             let loc_label = if snap.location.location_name.is_empty() {
                                 snap.location.region.clone()

@@ -15,10 +15,12 @@ use crate::app::TrackerApp;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
+use std::collections::BTreeSet;
+
 use super::cache::UnifiedTerritory;
 use super::visuals::{
     draw_drop_sprite, draw_mob_portrait, draw_territory_map, format_level_range,
-    level_difficulty_color, world_empty_state,
+    level_difficulty_color, world_empty_state, TileMarker,
 };
 use super::{LiveWorldCtx, WorldNavAction, INSPECTOR_WIDTH, PANE_GAP};
 
@@ -404,7 +406,7 @@ impl TrackerApp {
 
                     // Interactive (x, y) Territory Map
                     let map_w = (ui.available_width() - 4.0).max(180.0);
-                    let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, 196.0), Sense::hover());
+                    let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, 236.0), Sense::hover());
                     if let Some((tid, tname)) = draw_territory_map(
                         ui,
                         mr,
@@ -415,6 +417,22 @@ impl TrackerApp {
                     ) {
                         self.pending.push(UiAction::MoveTo(tid, tname));
                     }
+
+                    // Collect marker tiles & distinct marker kinds present in this territory
+                    let mut present_markers: BTreeSet<TileMarker> = BTreeSet::new();
+                    let mut poi_tiles: Vec<(TileMarker, i32, String)> = Vec::new();
+                    for t in &grp.tiles {
+                        let has_shop = grp.tile_shops.contains_key(&t.location_id);
+                        if let Some(mk) = TileMarker::classify(t, has_shop) {
+                            present_markers.insert(mk);
+                            poi_tiles.push((mk, t.location_id, t.location_name.clone()));
+                        }
+                    }
+                    poi_tiles.sort_by(|a, b| {
+                        a.0.cmp(&b.0)
+                            .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                            .then_with(|| a.1.cmp(&b.1))
+                    });
 
                     // Legend strip
                     ui.horizontal_wrapped(|ui| {
@@ -432,7 +450,52 @@ impl TrackerApp {
                                 label_nowrap(ui, small(lbl, TEXT_FAINT));
                             });
                         }
+                        for mk in &present_markers {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                label_nowrap(
+                                    ui,
+                                    RichText::new(mk.icon()).size(11.5).color(mk.color()),
+                                );
+                                label_nowrap(ui, small(mk.label(), TEXT_FAINT));
+                            });
+                        }
                     });
+
+                    // Quick-travel Points of Interest (Shops, Banks, Alchemists, Guilds, etc.)
+                    if !poi_tiles.is_empty() {
+                        ui.add_space(2.0);
+                        section_title(ui, &format!("Markers ({})", poi_tiles.len()));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                            for (mk, tid, tname) in &poi_tiles {
+                                let col = mk.color();
+                                let btn_txt = RichText::new(format!("{} {}", mk.icon(), tname))
+                                    .size(11.0)
+                                    .color(col);
+                                let resp = ui
+                                    .add(
+                                        egui::Button::new(btn_txt)
+                                            .fill(tint(col, 0.12))
+                                            .stroke(Stroke::new(1.0_f32, tint(col, 0.42)))
+                                            .corner_radius(CornerRadius::same(5)),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(format!(
+                                        "{} (#{})\n{} - Click to travel",
+                                        tname,
+                                        tid,
+                                        mk.label()
+                                    ));
+                                if resp.clicked() {
+                                    self.pending.push(UiAction::MoveTo(
+                                        *tid,
+                                        format!("{} ({})", tname, grp.name),
+                                    ));
+                                }
+                            }
+                        });
+                    }
 
                     ui.separator();
 
