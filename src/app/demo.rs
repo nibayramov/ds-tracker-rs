@@ -250,6 +250,20 @@ pub fn install(app: &mut TrackerApp) {
         wl("Ironhand Supply", "Dun Karak", "#4021", "Dog Fang", 0, 76, 75),
     ];
     app.web_status = "Found 5 listings for \"Dog Fang\" (demo)".into();
+    app.web_recent = vec!["Dog Fang".into(), "Wolf Pelt".into(), "Healing Potion".into()];
+
+    // Seed PriceDb in-memory for demo (not saved to disk)
+    app.price_db.ingest_web_listing(502, "Dog Fang", "Fangs & Furs", "Seastone", 1204, 95, 120, "Sell");
+    app.price_db.ingest_web_listing(502, "Dog Fang", "Old Mira's Goods", "Seastone", 1188, 110, 40, "Sell");
+    app.price_db.ingest_web_listing(502, "Dog Fang", "Northgate Trading", "Frostmere", 3310, 82, 300, "Buy");
+    app.price_db.ingest_web_listing(502, "Dog Fang", "Ironhand Supply", "Dun Karak", 4021, 76, 75, "Buy");
+    app.price_db.ingest_web_listing(501, "Wolf Pelt", "Northgate Trading", "Frostmere", 3310, 92, 50, "Buy");
+    app.price_db.ingest_web_listing(501, "Wolf Pelt", "Glade Outfitters", "Elderwood", 2417, 85, 100, "Buy");
+    app.price_db.ingest_web_listing(501, "Wolf Pelt", "Twin Moons Bazaar", "Elderwood", 2402, 80, 20, "Sell"); // Flip!
+    app.price_db.ingest_web_listing(504, "Healing Potion", "Seastone Apothecary", "Seastone", 1210, 140, 80, "Sell");
+    app.price_db.ingest_web_listing(504, "Healing Potion", "Old Mira's Goods", "Seastone", 1188, 55, 40, "Buy");
+    app.price_db.ingest_web_listing(503, "Treant Heartwood", "Ironhand Supply", "Dun Karak", 4021, 450, 10, "Buy");
+
     app.last_drop_note = "Drop: Forest Wolf → Wolf Pelt (+1)".into();
     app.notify(super::state::EventKind::Drop, "Drop: Forest Wolf → Wolf Pelt (+1)");
 

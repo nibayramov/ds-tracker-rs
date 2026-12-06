@@ -47,7 +47,7 @@ const PANE_GAP: f32 = 14.0;
 impl TrackerApp {
     /// Fast-path texture lookup: checks already-uploaded GPU texture first (zero clone),
     /// then borrows in-memory game bytes if present, then falls back to async disk/web load.
-    pub(super) fn resolve_item_texture(
+    pub(in crate::app::tabs) fn resolve_item_texture(
         &mut self,
         ctx: &egui::Context,
         item_id: i32,

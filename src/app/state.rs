@@ -125,9 +125,9 @@ pub enum DropSort {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PriceSubTab {
     WebSearch,
-    Search,
-    CurrentShop,
     BagValue,
+    CurrentShop,
+    Search,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,11 +140,34 @@ pub enum WebSort {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShopFilter {
+    All,
+    ForSale,
+    BuyOrders,
+    InBag,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ShopSort {
-    Side,
     Item,
     Price,
+    BuyOrder,
     Qty,
+    VsMarket,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BagFilter {
+    All,
+    HasBuyer,
+    NoBuyer,
+    TradableOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BagViewMode {
+    ByItem,
+    SellRoute,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,6 +175,7 @@ pub enum BagSort {
     Item,
     Qty,
     UnitPrice,
+    MarketAsk,
     TotalValue,
 }
 
@@ -163,11 +187,21 @@ pub enum WebFilter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LedgerFilter {
+    All,
+    HasSell,
+    HasBuy,
+    Flips,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PriceSort {
     Name,
-    Lowest,
-    Highest,
+    LowestAsk,
+    BestBuy,
+    Spread,
     MostShops,
+    Updated,
 }
 
 /// Cross-tab actions requested by the UI, handled once per frame.

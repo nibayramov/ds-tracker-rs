@@ -261,6 +261,14 @@ impl TrackerApp {
         self.price_subtab = PriceSubTab::WebSearch;
         self.web_loading = true;
         self.web_status = format!("Searching darkswords.net for \"{q}\"...");
+        self.prices_ui.web_item_filter = None;
+        self.prices_ui.web_town_filter = None;
+        self.prices_ui.web_selected_item = None;
+        self.prices_ui.compact_detail = false;
+        // Record in recent searches (deduped, most recent first, max 6)
+        self.web_recent.retain(|r| !r.eq_ignore_ascii_case(&q));
+        self.web_recent.insert(0, q.clone());
+        self.web_recent.truncate(6);
         let (tx, rx) = mpsc::channel();
         self.web_rx = Some(rx);
         std::thread::spawn(move || {
@@ -354,7 +362,8 @@ impl TrackerApp {
         self.bag_sync_running = true;
         self.bag_sync_total = items.len();
         self.bag_sync_done = 0;
-        self.bag_sync_progress = format!("Syncing 0/{} bag items from darkswords.net...", items.len());
+        self.bag_sync_found = 0;
+        self.bag_sync_progress = format!("Syncing 0/{} tradable items...", items.len());
         let (tx, rx) = mpsc::channel();
         self.bag_sync_rx = Some(rx);
         std::thread::spawn(move || {
@@ -414,14 +423,29 @@ impl TrackerApp {
             }
         }
         if updated > 0 {
+            self.bag_sync_found += updated;
             self.price_db.save();
-            self.bag_sync_progress = format!("Synced {updated} bag markets...");
+        }
+        if self.bag_sync_running && !finished {
+            self.bag_sync_progress = format!(
+                "Synced {}/{} items · {} buy orders found",
+                self.bag_sync_done, self.bag_sync_total, self.bag_sync_found
+            );
         }
         if finished {
             self.bag_sync_running = false;
             self.bag_sync_rx = None;
-            self.bag_sync_progress = "Bag markets synced from darkswords.net!".into();
-            self.notify(EventKind::Success, "Bag markets synced from darkswords.net");
+            self.bag_sync_progress = format!(
+                "Synced {} items · {} buy orders found",
+                self.bag_sync_done, self.bag_sync_found
+            );
+            self.notify(
+                EventKind::Success,
+                format!(
+                    "Synced {} bag items ({} buy orders)",
+                    self.bag_sync_done, self.bag_sync_found
+                ),
+            );
         }
     }
 

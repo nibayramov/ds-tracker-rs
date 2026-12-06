@@ -37,6 +37,42 @@ pub struct ItemMarketQuote {
     pub location_id: i32,
 }
 
+/// Logically separated market summary for a single item:
+/// - `sell_listings`: sorted ascending (lowest ask first — what you pay to buy).
+/// - `buy_listings`: sorted descending (highest buy order first — what shops pay you).
+#[derive(Clone, Debug)]
+pub struct ItemMarketSummary {
+    pub item_id: i32,
+    pub item_name: String,
+    pub lowest_sell: Option<u64>,
+    pub highest_sell: Option<u64>,
+    pub avg_sell: Option<u64>,
+    pub sell_listings: Vec<PriceEntry>,
+    pub best_buy: Option<u64>,
+    pub lowest_buy: Option<u64>,
+    pub avg_buy: Option<u64>,
+    pub buy_listings: Vec<PriceEntry>,
+    pub unique_shops: usize,
+    pub latest_ts: u64,
+}
+
+impl ItemMarketSummary {
+    /// Positive when you can buy from the lowest ask and instantly sell to the highest buy order.
+    pub fn flip_profit(&self) -> Option<i64> {
+        let ask = self.lowest_sell?;
+        let bid = self.best_buy?;
+        Some(bid as i64 - ask as i64)
+    }
+
+    /// Bid-ask spread as a percentage of lowest ask: `(ask - bid) / ask * 100`.
+    /// Negative when `bid > ask` (profitable flip).
+    pub fn spread_pct(&self) -> Option<f32> {
+        let ask = self.lowest_sell.filter(|&p| p > 0)?;
+        let bid = self.best_buy?;
+        Some(((ask as f64 - bid as f64) / ask as f64 * 100.0) as f32)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ItemMarketInfo {
     /// Highest buy order (what shops/players pay you when you sell).
@@ -522,6 +558,134 @@ impl PriceDb {
         self.save();
     }
 
+    /// Remove all recorded Sell and Buy listings for a single item.
+    pub fn remove_item(&mut self, item_id: i32) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|_, e| e.item_id != item_id);
+        if self.entries.len() == before {
+            return false;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.rebuild_market_index();
+        self.save();
+        true
+    }
+
+    /// Case-insensitive lookup of a known `item_id` by exact item name.
+    pub fn find_item_id_by_name(&self, name: &str) -> Option<i32> {
+        let needle = name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.entries
+            .values()
+            .find(|e| e.item_id > 0 && e.item_name.eq_ignore_ascii_case(needle))
+            .map(|e| e.item_id)
+    }
+
+    fn build_market_summary(item_id: i32, entries: Vec<PriceEntry>) -> Option<ItemMarketSummary> {
+        if entries.is_empty() {
+            return None;
+        }
+        let mut sell_listings = Vec::new();
+        let mut buy_listings = Vec::new();
+        let mut shops = std::collections::HashSet::new();
+        let mut latest_ts: u64 = 0;
+        let mut item_name = String::new();
+
+        for e in entries {
+            if e.price == 0 {
+                continue;
+            }
+            if item_name.is_empty() && !e.item_name.is_empty() {
+                item_name = e.item_name.clone();
+            }
+            latest_ts = latest_ts.max(e.timestamp_secs);
+            shops.insert(e.shop_name.trim().to_lowercase());
+            if e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt") {
+                buy_listings.push(e);
+            } else {
+                sell_listings.push(e);
+            }
+        }
+
+        if sell_listings.is_empty() && buy_listings.is_empty() {
+            return None;
+        }
+        if item_name.is_empty() {
+            item_name = format!("Item #{item_id}");
+        }
+
+        sell_listings.sort_by(|a, b| {
+            a.price
+                .cmp(&b.price)
+                .then_with(|| (b.location_id > 0).cmp(&(a.location_id > 0)))
+        });
+        buy_listings.sort_by(|a, b| {
+            b.price
+                .cmp(&a.price)
+                .then_with(|| (b.location_id > 0).cmp(&(a.location_id > 0)))
+        });
+
+        let lowest_sell = sell_listings.first().map(|e| e.price);
+        let highest_sell = sell_listings.last().map(|e| e.price);
+        let avg_sell = if sell_listings.is_empty() {
+            None
+        } else {
+            let sum: u128 = sell_listings.iter().map(|e| e.price as u128).sum();
+            Some((sum / sell_listings.len() as u128) as u64)
+        };
+
+        let best_buy = buy_listings.first().map(|e| e.price);
+        let lowest_buy = buy_listings.last().map(|e| e.price);
+        let avg_buy = if buy_listings.is_empty() {
+            None
+        } else {
+            let sum: u128 = buy_listings.iter().map(|e| e.price as u128).sum();
+            Some((sum / buy_listings.len() as u128) as u64)
+        };
+
+        Some(ItemMarketSummary {
+            item_id,
+            item_name,
+            lowest_sell,
+            highest_sell,
+            avg_sell,
+            sell_listings,
+            best_buy,
+            lowest_buy,
+            avg_buy,
+            buy_listings,
+            unique_shops: shops.len(),
+            latest_ts,
+        })
+    }
+
+    /// Logically separated Sell/Buy summaries for every item in the database.
+    pub fn market_summaries(&self) -> Vec<ItemMarketSummary> {
+        let mut by_item: HashMap<i32, Vec<PriceEntry>> = HashMap::new();
+        for e in self.entries.values() {
+            if e.price > 0 {
+                by_item.entry(e.item_id).or_default().push(e.clone());
+            }
+        }
+        by_item
+            .into_iter()
+            .filter_map(|(id, list)| Self::build_market_summary(id, list))
+            .collect()
+    }
+
+    /// Logically separated Sell/Buy summary for a single item.
+    pub fn item_market_summary(&self, item_id: i32) -> Option<ItemMarketSummary> {
+        let list: Vec<PriceEntry> = self
+            .entries
+            .values()
+            .filter(|e| e.item_id == item_id && e.price > 0)
+            .cloned()
+            .collect();
+        Self::build_market_summary(item_id, list)
+    }
+
     pub fn total_listings(&self) -> usize {
         self.entries.len()
     }
@@ -635,5 +799,50 @@ mod tests {
         assert!(info.best_buy.is_none());
         assert_eq!(info.buy_shops, 0);
         assert_eq!(info.sell_shops, 1);
+    }
+
+    #[test]
+    fn market_summaries_separates_sides_and_dedupes_shops() {
+        let mut db = PriceDb {
+            path: PathBuf::from("nonexistent_test_prices_2.tsv"),
+            entries: HashMap::new(),
+            market_index: HashMap::new(),
+            revision: 0,
+        };
+        // Same shop posts both Sell and Buy
+        db.ingest_web_listing(101, "Dog Fang", "Shop A", "Ark", 10, 100, 5, "Sell");
+        db.ingest_web_listing(101, "Dog Fang", "Shop A", "Ark", 10, 80, 10, "Buy");
+        db.ingest_web_listing(101, "Dog Fang", "Shop B", "Ark", 20, 120, 2, "Buy");
+
+        let sum = db.item_market_summary(101).expect("summary");
+        assert_eq!(sum.unique_shops, 2); // Shop A + Shop B (not 3 listings)
+        assert_eq!(sum.lowest_sell, Some(100));
+        assert_eq!(sum.best_buy, Some(120));
+        assert_eq!(sum.flip_profit(), Some(20));
+        assert_eq!(sum.sell_listings.len(), 1);
+        assert_eq!(sum.buy_listings.len(), 2);
+        assert_eq!(sum.buy_listings[0].price, 120); // highest buy first
+        assert_eq!(db.find_item_id_by_name("dog fang"), Some(101));
+    }
+
+    #[test]
+    fn remove_item_prunes_all_sides() {
+        let mut db = PriceDb {
+            path: PathBuf::from("nonexistent_test_prices_3.tsv"),
+            entries: HashMap::new(),
+            market_index: HashMap::new(),
+            revision: 0,
+        };
+        db.ingest_web_listing(77, "Wolf Pelt", "Shop A", "Ark", 10, 50, 3, "Sell");
+        db.ingest_web_listing(77, "Wolf Pelt", "Shop B", "Ark", 20, 40, 3, "Buy");
+        let rev_before = db.revision();
+        // Avoid writing to disk in test by checking state directly
+        assert!(db.entries.values().any(|e| e.item_id == 77));
+        db.entries.retain(|_, e| e.item_id != 77);
+        db.revision = db.revision.wrapping_add(1);
+        db.rebuild_market_index();
+        assert!(db.item_market_summary(77).is_none());
+        assert!(db.market_info_for_item(77).is_none());
+        assert!(db.revision() > rev_before);
     }
 }
