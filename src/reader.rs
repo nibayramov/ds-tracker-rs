@@ -103,6 +103,36 @@ pub struct GearStats {
     pub soaking: i32,
 }
 
+impl GearStats {
+    /// Zero-allocation check for whether any stat field is non-zero.
+    #[inline]
+    pub fn has_any_stats(&self) -> bool {
+        self.base_min_dam > 0
+            || self.base_max_dam > 0
+            || (self.con
+                | self.str_stat
+                | self.dex
+                | self.int_stat
+                | self.bonus_dam
+                | self.abs
+                | self.chth
+                | self.ac
+                | self.chtc
+                | self.mag_dam
+                | self.hp
+                | self.mp
+                | self.hp_regen
+                | self.mp_regen
+                | self.fire_res
+                | self.cold_res
+                | self.light_res
+                | self.vampire
+                | self.reflection
+                | self.soaking)
+                != 0
+    }
+}
+
 impl std::ops::AddAssign<&GearStats> for GearStats {
     fn add_assign(&mut self, rhs: &GearStats) {
         self.con += rhs.con;
@@ -487,6 +517,7 @@ pub struct DarkSwordsReader {
     globals: HashMap<String, u32>,
     gear_cache: RefCell<HashMap<(i32, i32), CachedGearMeta>>,
     gear_image_cache: RefCell<HashMap<i32, Vec<u8>>>,
+    last_inv_sig: RefCell<u64>,
 }
 
 impl Drop for DarkSwordsReader {
@@ -513,6 +544,7 @@ impl DarkSwordsReader {
             globals: HashMap::new(),
             gear_cache: RefCell::new(HashMap::new()),
             gear_image_cache: RefCell::new(HashMap::new()),
+            last_inv_sig: RefCell::new(0),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
@@ -938,42 +970,75 @@ impl DarkSwordsReader {
     }
 
     /// Read all inventory slots in exact in-game grid order `(grid_y, grid_x)`,
+    /// returning `None` if the raw inventory slots have not changed since the last call.
+    /// Coalesces all 6 slot fields (`+0x0C..+0x4C`) into a single 64-byte `ReadProcessMemory` per slot.
+    pub fn read_inventory_if_changed(&self) -> Option<Vec<InventoryItem>> {
+        self.read_inventory_inner(true)
+    }
+
+    /// Read all inventory slots in exact in-game grid order `(grid_y, grid_x)`,
     /// with full item stats, enchants, durability, stack count, and embedded sprite bytes.
+    #[allow(dead_code)]
     pub fn read_inventory(&self) -> Vec<InventoryItem> {
+        self.read_inventory_inner(false).unwrap_or_default()
+    }
+
+    fn read_inventory_inner(&self, skip_if_unchanged: bool) -> Option<Vec<InventoryItem>> {
         let Some(&inv_form) = self.globals.get("TInventoryForm") else {
-            return Vec::new();
+            return if skip_if_unchanged { None } else { Some(Vec::new()) };
         };
         let inv_panel = self.read_u32(inv_form + 0x2F8);
         if inv_panel == 0 {
-            return Vec::new();
+            return if skip_if_unchanged { None } else { Some(Vec::new()) };
         }
         let plist = self.read_u32(inv_panel + 0x228);
         if plist == 0 {
-            return Vec::new();
+            return if skip_if_unchanged { None } else { Some(Vec::new()) };
         }
         let flist = self.read_u32(plist + 4);
         let fcount = self.read_u32(plist + 8) as usize;
         if fcount == 0 || fcount > 1000 {
-            return Vec::new();
+            if skip_if_unchanged {
+                let mut prev = self.last_inv_sig.borrow_mut();
+                if *prev == 0 {
+                    return None;
+                }
+                *prev = 0;
+            }
+            return Some(Vec::new());
         }
 
         let raw = self.read_mem(flist, fcount * 4);
         let mut raw_slots: Vec<(i32, i32, i32, i32, i32, usize)> = Vec::with_capacity(fcount);
         let mut missing: HashSet<(i32, i32)> = HashSet::new();
+        let mut sig: u64 = 0xcbf29ce484222325;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x100000001b3);
+        };
+
         {
             let cache = self.gear_cache.borrow();
+            let mut img_cache = self.gear_image_cache.borrow_mut();
             for chunk in raw.chunks_exact(4) {
                 let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 if p == 0 {
                     continue;
                 }
-                let x = self.read_i32(p + 0x0C);
-                let y = self.read_i32(p + 0x10);
-                let mut item_id = self.read_i32(p + 0x34);
-                let durability = self.read_i32(p + 0x44);
-                let qty = self.read_i32(p + 0x48).max(1) as usize;
+                // Single contiguous 64-byte ReadProcessMemory covering +0x0C..+0x4C (6x fewer syscalls)
+                let buf = self.read_mem(p + 0x0C, 0x40);
+                if buf.len() < 0x40 {
+                    continue;
+                }
+                let x = i32::from_le_bytes([buf[0x00], buf[0x01], buf[0x02], buf[0x03]]);
+                let y = i32::from_le_bytes([buf[0x04], buf[0x05], buf[0x06], buf[0x07]]);
+                let info_ptr = u32::from_le_bytes([buf[0x20], buf[0x21], buf[0x22], buf[0x23]]);
+                let mut item_id = i32::from_le_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]);
+                let durability = i32::from_le_bytes([buf[0x38], buf[0x39], buf[0x3A], buf[0x3B]]);
+                let qty = i32::from_le_bytes([buf[0x3C], buf[0x3D], buf[0x3E], buf[0x3F]]).max(1)
+                    as usize;
                 let mut unique_id = 0i32;
-                if let Some(info) = self.read_wstr(self.read_u32(p + 0x2C)) {
+                if let Some(info) = self.read_wstr(info_ptr) {
                     let mut parts = info.split_whitespace();
                     let _cmd = parts.next();
                     if let Some(s_iid) = parts.next() {
@@ -993,15 +1058,29 @@ impl DarkSwordsReader {
                 if !cache.contains_key(&(item_id, unique_id)) {
                     missing.insert((item_id, unique_id));
                 }
-                if !self.gear_image_cache.borrow().contains_key(&item_id) {
+                if !img_cache.contains_key(&item_id) {
                     if let Some(img_bytes) = self.read_slot_image(p) {
-                        self.gear_image_cache
-                            .borrow_mut()
-                            .insert(item_id, img_bytes);
+                        img_cache.insert(item_id, img_bytes);
                     }
                 }
+                mix(&mut sig, ((x as u32 as u64) << 32) | (y as u32 as u64));
+                mix(
+                    &mut sig,
+                    ((item_id as u32 as u64) << 32) | (unique_id as u32 as u64),
+                );
+                mix(&mut sig, ((durability as u32 as u64) << 32) | (qty as u64));
                 raw_slots.push((x, y, item_id, unique_id, durability, qty));
             }
+        }
+
+        if skip_if_unchanged && missing.is_empty() {
+            let mut prev = self.last_inv_sig.borrow_mut();
+            if *prev == sig && sig != 0 {
+                return None;
+            }
+            *prev = sig;
+        } else {
+            *self.last_inv_sig.borrow_mut() = sig;
         }
 
         if !missing.is_empty() {
@@ -1048,7 +1127,7 @@ impl DarkSwordsReader {
             })
             .collect();
         inv.sort_by_key(|it| (it.grid_y, it.grid_x));
-        inv
+        Some(inv)
     }
 
     /// Parse built-in "Dropped by: Mob (Region), ..." lines from TItemList.

@@ -199,6 +199,7 @@ pub fn install(app: &mut TrackerApp) {
             ..Default::default()
         },
     ];
+    app.inventory_gen = 1;
     app.current_shop = Some(ShopSnapshot {
         shop_id: "demo".into(),
         shop_name: "Glade Outfitters".into(),

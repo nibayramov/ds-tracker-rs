@@ -1,4 +1,4 @@
-mod gear;
+pub(crate) mod gear;
 mod overview;
 mod prices;
 mod skills;

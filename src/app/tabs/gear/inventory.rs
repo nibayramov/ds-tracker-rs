@@ -1,26 +1,31 @@
 //! Exact 5-per-row Inventory grid matching DarkSwords in-game layout,
-//! with build-aware upgrade power-up arrows and rich comparison tooltips.
+//! with generation-cached upgrade evaluation, viewport row culling,
+//! zero-allocation tile badges, and lazy comparison tooltips.
+
+use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    self, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::app::state::{BuildArchetype, InvFilter, UiAction};
+use crate::app::state::{InvFilter, UiAction};
 use crate::app::TrackerApp;
 use crate::reader::{GearItem, InventoryItem};
 use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::build::{evaluate_inventory_item, UpgradeStatus, UpgradeVerdict};
+use super::build::UpgradeStatus;
+use super::cache::CachedInvItem;
 use super::card::draw_item_sprite_box;
-use super::model::fallback_icon;
 use super::tooltip::{render_item_tooltip, TooltipItem};
 
 /// Exact in-game inventory column count (5 items per row).
 const INV_COLS: usize = 5;
 const TILE_SIZE: f32 = 75.0;
+const ROW_GAP: f32 = 10.0;
+const ROW_STEP: f32 = TILE_SIZE + ROW_GAP;
 
 impl TrackerApp {
     pub(super) fn render_inventory_view(
@@ -28,24 +33,10 @@ impl TrackerApp {
         ui: &mut Ui,
         canonical: &[Option<&GearItem>; 12],
         player_level: i32,
-        archetype: BuildArchetype,
     ) {
-        // Pre-evaluate all inventory items once for counts & rendering
-        let inv_snapshot = self.inventory_items.clone();
-        let evaluated: Vec<(&InventoryItem, Option<UpgradeVerdict<'_>>)> = inv_snapshot
-            .iter()
-            .map(|item| {
-                let verdict = evaluate_inventory_item(item, canonical, player_level, archetype);
-                (item, verdict)
-            })
-            .collect();
-
-        let total_count = evaluated.len();
-        let equip_count = evaluated.iter().filter(|(_, v)| v.is_some()).count();
-        let upgrade_count = evaluated
-            .iter()
-            .filter(|(_, v)| v.as_ref().is_some_and(|x| x.status.is_any_upgrade()))
-            .count();
+        let total_count = self.inv_cache.total_count();
+        let equip_count = self.inv_cache.equip_count();
+        let upgrade_count = self.inv_cache.upgrade_count();
 
         // Filter bar + Search
         ui.horizontal_wrapped(|ui| {
@@ -97,29 +88,12 @@ impl TrackerApp {
             }
         });
 
-        let query = self.inv_search.trim().to_ascii_lowercase();
-        let filtered: Vec<&(&InventoryItem, Option<UpgradeVerdict<'_>>)> = evaluated
-            .iter()
-            .filter(|(item, verdict)| {
-                let pass_filter = match self.inv_filter {
-                    InvFilter::All => true,
-                    InvFilter::Equipment => verdict.is_some(),
-                    InvFilter::Upgrades => {
-                        verdict.as_ref().is_some_and(|v| v.status.is_any_upgrade())
-                    }
-                };
-                if !pass_filter {
-                    return false;
-                }
-                if query.is_empty() {
-                    return true;
-                }
-                item.base_name.to_ascii_lowercase().contains(&query)
-                    || item.enchants.to_ascii_lowercase().contains(&query)
-            })
-            .collect();
+        let filtered_len = self
+            .inv_cache
+            .sync_filter(self.inv_filter, &self.inv_search)
+            .len();
 
-        if filtered.is_empty() {
+        if filtered_len == 0 {
             card(ui, |ui| {
                 let msg = if total_count == 0 {
                     "Inventory is empty (open your in-game inventory if items haven't loaded yet)."
@@ -131,44 +105,115 @@ impl TrackerApp {
             return;
         }
 
-        // Exact 5-per-row grid matching in-game inventory
+        let total_rows = filtered_len.div_ceil(INV_COLS);
+
+        // Exact 5-per-row viewport-culled grid matching in-game inventory
         card(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-            for row in filtered.chunks(INV_COLS) {
+            ui.spacing_mut().item_spacing = Vec2::new(ROW_GAP, ROW_GAP);
+
+            let grid_top = ui.cursor().top();
+            let clip = ui.clip_rect();
+            let vis_rows = visible_row_range(grid_top, clip.top(), clip.bottom(), total_rows);
+
+            // Reserve exact height for off-screen rows above the viewport
+            if vis_rows.start > 0 {
+                let top_h = vis_rows.start as f32 * ROW_STEP - ROW_GAP;
+                if top_h > 0.0 {
+                    ui.allocate_space(Vec2::new(1.0, top_h));
+                }
+            }
+
+            // Paint only visible rows (+1 overscan row above/below)
+            for row_idx in vis_rows.clone() {
+                let start = row_idx * INV_COLS;
+                let end = (start + INV_COLS).min(filtered_len);
+                let mut row_indices = [0usize; INV_COLS];
+                let row_len = end - start;
+                {
+                    let slice = self
+                        .inv_cache
+                        .sync_filter(self.inv_filter, &self.inv_search);
+                    row_indices[..row_len].copy_from_slice(&slice[start..end]);
+                }
+
+                // Resolve textures for just this visible row (up to 5 items) before borrowing items/cache
+                let mut row_tex = [None; INV_COLS];
+                let ctx = ui.ctx().clone();
+                for (slot_i, &item_idx) in row_indices[..row_len].iter().enumerate() {
+                    let item_id = self.inventory_items[item_idx].item_id;
+                    row_tex[slot_i] = self.resolve_item_texture(&ctx, item_id);
+                }
+
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    for (item, verdict) in row {
-                        let tex = self.resolve_item_texture(ui.ctx(), item.item_id);
+                    ui.spacing_mut().item_spacing.x = ROW_GAP;
+                    for (slot_i, &item_idx) in row_indices[..row_len].iter().enumerate() {
+                        let item = &self.inventory_items[item_idx];
+                        let cached = self.inv_cache.entry(item_idx);
                         let resp =
-                            render_inventory_tile(ui, item, tex, verdict.as_ref(), player_level);
+                            render_inventory_tile(ui, item, cached, row_tex[slot_i], player_level);
                         if resp.clicked() {
                             self.pending
                                 .push(UiAction::WebSearch(item.base_name.clone()));
                         }
-                        let slot_lbl = verdict
-                            .as_ref()
-                            .map(|v| v.slot.label())
-                            .unwrap_or("Inventory Item");
-                        let tip_item = TooltipItem::from_inventory(item, slot_lbl);
+                        // Lazy tooltip: only build TooltipItem & resolve equipped GearItem when hovered
                         resp.on_hover_ui(|ui| {
+                            let slot_lbl = cached
+                                .verdict
+                                .as_ref()
+                                .map(|v| v.slot.label())
+                                .unwrap_or("Inventory Item");
+                            let tip_item = TooltipItem::from_inventory(item, slot_lbl);
+                            let verdict = cached
+                                .verdict
+                                .as_ref()
+                                .map(|v| v.with_equipped(canonical));
                             render_item_tooltip(ui, &tip_item, verdict.as_ref());
                         });
                     }
                 });
             }
+
+            // Reserve exact height for off-screen rows below the viewport
+            let remaining = total_rows.saturating_sub(vis_rows.end);
+            if remaining > 0 {
+                let bot_h = remaining as f32 * ROW_STEP - ROW_GAP;
+                if bot_h > 0.0 {
+                    ui.allocate_space(Vec2::new(1.0, bot_h));
+                }
+            }
         });
     }
+}
+
+/// Compute the visible row range `[start..end)` intersecting `[clip_top..clip_bottom]`,
+/// with 1 row of overscan above and below for smooth scrolling.
+fn visible_row_range(
+    grid_top: f32,
+    clip_top: f32,
+    clip_bottom: f32,
+    total_rows: usize,
+) -> Range<usize> {
+    if total_rows == 0 {
+        return 0..0;
+    }
+    let rel_top = (clip_top - grid_top).max(0.0);
+    let rel_bot = (clip_bottom - grid_top).max(0.0);
+    let first = ((rel_top / ROW_STEP).floor() as usize).saturating_sub(1);
+    let last = (((rel_bot / ROW_STEP).ceil() as usize) + 1).min(total_rows);
+    let first = first.min(last);
+    first..last
 }
 
 fn render_inventory_tile(
     ui: &mut Ui,
     item: &InventoryItem,
+    cached: &CachedInvItem,
     tex: Option<egui::TextureId>,
-    verdict: Option<&UpgradeVerdict<'_>>,
     player_level: i32,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::click());
 
+    let verdict = cached.verdict.as_ref();
     let is_upgrade = matches!(verdict.map(|v| &v.status), Some(UpgradeStatus::Upgrade));
     let is_future = matches!(
         verdict.map(|v| &v.status),
@@ -188,10 +233,7 @@ fn render_inventory_tile(
     };
 
     let fallback = if tex.is_none() {
-        verdict
-            .and_then(|v| v.slot.canonical_order())
-            .map(|ord| fallback_icon(ord, "", &item.base_name))
-            .unwrap_or(icons::BACKPACK)
+        cached.fallback_icon
     } else {
         ""
     };
@@ -209,57 +251,56 @@ fn render_inventory_tile(
         };
         let side = verdict.and_then(|v| v.dual_slot_tag());
 
-        // Double chevron anchor in top-right corner
         let chev_center = Pos2::new(rect.right() - 12.5, rect.top() + 12.5);
         draw_double_chevron_up(p, chev_center, accent);
 
         if let Some(side_lbl) = side {
             let font = FontId::monospace(13.0);
-            let pos = Pos2::new(chev_center.x - 11.0, chev_center.y + 0.5);
-            // Crisp dark outline for high contrast over bright sprites (no box/border)
-            for (dx, dy) in [
-                (-1.2, 0.0),
-                (1.2, 0.0),
-                (0.0, -1.2),
-                (0.0, 1.2),
-                (-1.0, -1.0),
-                (1.0, 1.0),
-            ] {
-                p.text(
-                    pos + Vec2::new(dx, dy),
-                    Align2::RIGHT_CENTER,
-                    side_lbl,
-                    font.clone(),
+            let shadow_galley = p.layout_no_wrap(
+                side_lbl.to_owned(),
+                font.clone(),
+                Color32::from_black_alpha(235),
+            );
+            let fg_galley = p.layout_no_wrap(side_lbl.to_owned(), font, accent);
+            let sz = fg_galley.size();
+            let base = Pos2::new(chev_center.x - 11.0 - sz.x, chev_center.y + 0.5 - sz.y * 0.5);
+            for (dx, dy) in [(-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2)] {
+                p.galley(
+                    base + Vec2::new(dx, dy),
+                    Arc::clone(&shadow_galley),
                     Color32::from_black_alpha(235),
                 );
             }
-            p.text(pos, Align2::RIGHT_CENTER, side_lbl, font, accent);
+            p.galley(base, fg_galley, accent);
         }
     }
 
-    // Bottom-right stack count badge (`×14`)
-    if item.qty > 1 {
-        let txt = format!("×{}", item.qty);
-        let galley = p.layout_no_wrap(txt, FontId::monospace(10.5), TEXT);
+    // Bottom-right stack count badge (`×14`) using pre-formatted cached string
+    if let Some(ref txt) = cached.qty_label {
+        let galley = p.layout_no_wrap(txt.clone(), FontId::monospace(10.5), TEXT);
         let sz = galley.size() + Vec2::new(6.0, 2.0);
         let badge = egui::Rect::from_min_size(
             Pos2::new(rect.right() - sz.x - 3.0, rect.bottom() - sz.y - 3.0),
             sz,
         );
         p.rect_filled(badge, CornerRadius::same(4), Color32::from_black_alpha(200));
-        p.rect_stroke(badge, CornerRadius::same(4), Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+        p.rect_stroke(
+            badge,
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, BORDER),
+            StrokeKind::Inside,
+        );
         p.galley(badge.center() - galley.size() / 2.0, galley, TEXT);
     }
 
     // Bottom-left item level tag (red if above player level, blue if equippable)
-    if item.item_level > 0 {
+    if let Some(ref txt) = cached.lvl_label {
         let lvl_col = if player_level > 0 && item.item_level > player_level {
             RED
         } else {
             BLUE
         };
-        let txt = item.item_level.to_string();
-        let galley = p.layout_no_wrap(txt, FontId::monospace(9.5), lvl_col);
+        let galley = p.layout_no_wrap(txt.clone(), FontId::monospace(9.5), lvl_col);
         let sz = galley.size() + Vec2::new(5.0, 2.0);
         let badge = egui::Rect::from_min_size(
             Pos2::new(rect.left() + 3.0, rect.bottom() - sz.y - 3.0),
@@ -295,5 +336,30 @@ fn draw_double_chevron_up(p: &egui::Painter, center: Pos2, color: Color32) {
     for y in [top_y, bot_y] {
         p.add(egui::Shape::line(chevron(y, 1.0), shadow));
         p.add(egui::Shape::line(chevron(y, 0.0), fg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_row_range_handles_scroll_positions() {
+        // Empty
+        assert_eq!(visible_row_range(100.0, 0.0, 600.0, 0), 0..0);
+
+        // Top of grid, 20 rows, 300px viewport (~4 rows visible + 1 overscan)
+        let top = visible_row_range(100.0, 100.0, 400.0, 20);
+        assert_eq!(top.start, 0);
+        assert!(top.end >= 4 && top.end <= 6);
+
+        // Scrolled down 10 rows (850px)
+        let mid = visible_row_range(100.0, 950.0, 1250.0, 20);
+        assert_eq!(mid.start, 9); // row 10 minus 1 overscan
+        assert!(mid.end >= 14 && mid.end <= 16);
+
+        // Small inventory (3 rows)
+        let small = visible_row_range(100.0, 100.0, 800.0, 3);
+        assert_eq!(small, 0..3);
     }
 }

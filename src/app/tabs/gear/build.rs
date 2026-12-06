@@ -4,7 +4,7 @@
 use crate::app::state::BuildArchetype;
 use crate::reader::{GameSnapshot, GearItem, GearStats, InventoryItem};
 
-use super::model::{collect_stat_entries, StatKind, StatValue};
+use super::model::{StatKind, StatValue};
 
 #[derive(Clone, Debug)]
 pub(super) struct DetectedBuild {
@@ -319,7 +319,7 @@ impl EquipSlot {
 
 /// Infer which equipment slot an inventory item belongs to, or `None` for non-equippable items.
 pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
-    let has_stats = !collect_stat_entries(&item.stats).is_empty();
+    let has_stats = item.stats.has_any_stats();
     let is_weapon_stats = item.stats.base_min_dam > 0 || item.stats.base_max_dam > 0;
     if !has_stats && item.max_durability <= 0 {
         return None;
@@ -404,6 +404,7 @@ impl UpgradeStatus {
 
 #[derive(Clone, Debug)]
 pub(super) struct UpgradeVerdict<'a> {
+    #[allow(dead_code)]
     pub slot: EquipSlot,
     pub target_slot_name: &'static str,
     pub status: UpgradeStatus,
@@ -411,6 +412,7 @@ pub(super) struct UpgradeVerdict<'a> {
     pub equipped: Option<&'a GearItem>,
 }
 
+#[cfg(test)]
 impl UpgradeVerdict<'_> {
     /// Short `L` / `R` side tag for dual-slot equipment (Rings & Weapons).
     pub fn dual_slot_tag(&self) -> Option<&'static str> {
@@ -422,7 +424,126 @@ impl UpgradeVerdict<'_> {
     }
 }
 
+/// Pre-computed scores for all 12 canonical equipped slots, computed once per evaluation pass.
+pub(super) struct EquippedScores {
+    pub scores: [f32; 12],
+    pub off_is_weapon: bool,
+}
+
+impl EquippedScores {
+    pub fn from_canonical(canonical: &[Option<&GearItem>; 12], archetype: BuildArchetype) -> Self {
+        let mut scores = [0.0_f32; 12];
+        for (i, slot) in canonical.iter().enumerate() {
+            if let Some(g) = slot {
+                scores[i] = score_stats(&g.stats, archetype);
+            }
+        }
+        let off_is_weapon = canonical[9].map_or(false, |o| o.stats.base_max_dam > 0);
+        Self {
+            scores,
+            off_is_weapon,
+        }
+    }
+}
+
+/// Owned upgrade verdict stored in `InventoryCache` (no `&GearItem` borrow).
+#[derive(Clone, Debug)]
+pub(super) struct CachedVerdict {
+    pub slot: EquipSlot,
+    pub target_slot_name: &'static str,
+    pub canonical_idx: Option<usize>,
+    pub status: UpgradeStatus,
+    pub score_delta: f32,
+}
+
+impl CachedVerdict {
+    /// Short `L` / `R` side tag for dual-slot equipment (Rings & Weapons).
+    pub fn dual_slot_tag(&self) -> Option<&'static str> {
+        match self.target_slot_name {
+            "Left Ring" | "Main Hand (Left)" => Some("L"),
+            "Right Ring" | "Off Hand (Right)" => Some("R"),
+            _ => None,
+        }
+    }
+
+    /// Convert to a borrowed `UpgradeVerdict` lazily when rendering a hovered tooltip.
+    pub fn with_equipped<'a>(&self, canonical: &[Option<&'a GearItem>; 12]) -> UpgradeVerdict<'a> {
+        UpgradeVerdict {
+            slot: self.slot,
+            target_slot_name: self.target_slot_name,
+            status: self.status.clone(),
+            score_delta: self.score_delta,
+            equipped: self.canonical_idx.and_then(|i| canonical[i]),
+        }
+    }
+}
+
+/// Evaluate an inventory item using pre-computed equipped slot scores (no redundant scoring).
+pub(super) fn evaluate_inventory_item_cached(
+    item: &InventoryItem,
+    canonical: &[Option<&GearItem>; 12],
+    eq_scores: &EquippedScores,
+    player_level: i32,
+    archetype: BuildArchetype,
+) -> Option<CachedVerdict> {
+    let slot = infer_equip_slot(item)?;
+    let cand_score = score_stats(&item.stats, archetype);
+
+    let (target_slot_name, canonical_idx) = match slot {
+        EquipSlot::Ring => match (canonical[10], canonical[11]) {
+            (None, _) => ("Left Ring", Some(10)),
+            (_, None) => ("Right Ring", Some(11)),
+            (Some(_), Some(_)) => {
+                if eq_scores.scores[10] <= eq_scores.scores[11] {
+                    ("Left Ring", Some(10))
+                } else {
+                    ("Right Ring", Some(11))
+                }
+            }
+        },
+        EquipSlot::Weapon => match (canonical[8], canonical[9]) {
+            (None, _) => ("Main Hand (Left)", Some(8)),
+            (Some(_), Some(_)) if eq_scores.off_is_weapon => {
+                if eq_scores.scores[8] <= eq_scores.scores[9] {
+                    ("Main Hand (Left)", Some(8))
+                } else {
+                    ("Off Hand (Right)", Some(9))
+                }
+            }
+            (Some(_), _) => ("Main Hand (Left)", Some(8)),
+        },
+        other => {
+            let ord = other.canonical_order().unwrap_or(0) as usize;
+            (other.label(), Some(ord))
+        }
+    };
+
+    let eq_score = canonical_idx.map_or(0.0, |i| eq_scores.scores[i]);
+    let delta = cand_score - eq_score;
+
+    let status = if delta > 0.5 {
+        if item.item_level > 0 && player_level > 0 && item.item_level > player_level {
+            UpgradeStatus::FutureUpgrade {
+                req_level: item.item_level,
+            }
+        } else {
+            UpgradeStatus::Upgrade
+        }
+    } else {
+        UpgradeStatus::NotUpgrade
+    };
+
+    Some(CachedVerdict {
+        slot,
+        target_slot_name,
+        canonical_idx,
+        status,
+        score_delta: delta,
+    })
+}
+
 /// Evaluate whether an inventory item is an upgrade for the given build & equipped gear.
+#[cfg(test)]
 pub(super) fn evaluate_inventory_item<'a>(
     item: &InventoryItem,
     canonical: &[Option<&'a GearItem>; 12],

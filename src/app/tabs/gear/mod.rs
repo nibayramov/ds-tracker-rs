@@ -2,10 +2,13 @@
 //! summary stat strip, aggregated stat pills, and responsive grids.
 
 mod build;
+mod cache;
 mod card;
 mod inventory;
 mod model;
 mod tooltip;
+
+pub(crate) use cache::InventoryCache;
 
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
 
@@ -16,7 +19,8 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use build::{detect_build, evaluate_inventory_item};
+use build::detect_build;
+use cache::{gear_fingerprint, EvalKey};
 use card::{modifier_pill, render_empty_slot, render_gear_card};
 use model::{collect_stat_entries, GearSummary, CANONICAL_SLOTS};
 
@@ -46,14 +50,15 @@ impl TrackerApp {
         let detected = detect_build(snap);
         let active_build = self.build_override.unwrap_or(detected.archetype);
 
-        let upgrade_count = self
-            .inventory_items
-            .iter()
-            .filter(|it| {
-                evaluate_inventory_item(it, &summary.canonical, snap.level, active_build)
-                    .is_some_and(|v| v.status.is_any_upgrade())
-            })
-            .count();
+        let eval_key = EvalKey {
+            inv_gen: self.inventory_gen,
+            gear_fp: gear_fingerprint(&summary.canonical),
+            player_level: snap.level,
+            archetype: active_build,
+        };
+        self.inv_cache
+            .sync_eval(&self.inventory_items, &summary.canonical, eval_key);
+        let upgrade_count = self.inv_cache.upgrade_count();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -131,7 +136,7 @@ impl TrackerApp {
                 match self.gear_subtab {
                     GearSubTab::Equipped => self.render_equipped_view(ui, snap, &summary),
                     GearSubTab::Inventory => {
-                        self.render_inventory_view(ui, &summary.canonical, snap.level, active_build)
+                        self.render_inventory_view(ui, &summary.canonical, snap.level)
                     }
                 }
             });

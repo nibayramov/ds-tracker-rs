@@ -191,50 +191,54 @@ impl TrackerApp {
                             }
                             self.current_shop = Some(shop);
                         }
-                        let new_inv = r.read_inventory();
-                        let new_bag = aggregate_bag_items(&new_inv);
-                        let new_counts: HashMap<i32, usize> =
-                            new_bag.iter().map(|b| (b.item_id, b.count)).collect();
-                        if let Some(ref old_counts) = self.prev_bag_counts {
-                            // Attribute newly looted items to the mob just fought in this room
-                            // (only if gold did not decrease, avoiding shop purchases)
-                            if snap.gold >= self.prev_gold {
-                                if let Some((ref mob_name, mob_loc, ref mob_reg, seen_at)) =
-                                    self.last_mob_in_room
-                                {
-                                    if mob_loc == snap.location.location_id
-                                        && seen_at.elapsed() <= Duration::from_secs(15)
+                        if let Some(new_inv) = r.read_inventory_if_changed() {
+                            let new_bag = aggregate_bag_items(&new_inv);
+                            let new_counts: HashMap<i32, usize> =
+                                new_bag.iter().map(|b| (b.item_id, b.count)).collect();
+                            if let Some(ref old_counts) = self.prev_bag_counts {
+                                // Attribute newly looted items to the mob just fought in this room
+                                // (only if gold did not decrease, avoiding shop purchases)
+                                if snap.gold >= self.prev_gold {
+                                    if let Some((ref mob_name, mob_loc, ref mob_reg, seen_at)) =
+                                        self.last_mob_in_room
                                     {
-                                        for item in &new_bag {
-                                            let old_q = old_counts
-                                                .get(&item.item_id)
-                                                .copied()
-                                                .unwrap_or(0);
-                                            if item.count > old_q {
-                                                let gained = (item.count - old_q) as u32;
-                                                self.world_db.record_live_drop(
-                                                    mob_name,
-                                                    item.item_id,
-                                                    &item.name,
-                                                    mob_reg,
-                                                    gained,
-                                                );
-                                                self.last_drop_note = format!(
-                                                    "Drop: {} → {} (+{})",
-                                                    mob_name, item.name, gained
-                                                );
-                                                self.event =
-                                                    ev(EventKind::Drop, self.last_drop_note.clone());
+                                        if mob_loc == snap.location.location_id
+                                            && seen_at.elapsed() <= Duration::from_secs(15)
+                                        {
+                                            for item in &new_bag {
+                                                let old_q = old_counts
+                                                    .get(&item.item_id)
+                                                    .copied()
+                                                    .unwrap_or(0);
+                                                if item.count > old_q {
+                                                    let gained = (item.count - old_q) as u32;
+                                                    self.world_db.record_live_drop(
+                                                        mob_name,
+                                                        item.item_id,
+                                                        &item.name,
+                                                        mob_reg,
+                                                        gained,
+                                                    );
+                                                    self.last_drop_note = format!(
+                                                        "Drop: {} → {} (+{})",
+                                                        mob_name, item.name, gained
+                                                    );
+                                                    self.event = ev(
+                                                        EventKind::Drop,
+                                                        self.last_drop_note.clone(),
+                                                    );
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+                            self.prev_bag_counts = Some(new_counts);
+                            self.prev_gold = snap.gold;
+                            self.bag_items = new_bag;
+                            self.inventory_items = new_inv;
+                            self.inventory_gen = self.inventory_gen.wrapping_add(1);
                         }
-                        self.prev_bag_counts = Some(new_counts);
-                        self.prev_gold = snap.gold;
-                        self.bag_items = new_bag;
-                        self.inventory_items = new_inv;
                     }
 
                     self.snapshot = Some(snap);
