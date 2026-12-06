@@ -1,0 +1,279 @@
+//! Application state and the per-frame update loop.
+
+mod demo;
+mod item_icons;
+mod poll;
+mod shell;
+pub mod state;
+mod tabs;
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Margin};
+
+use crate::prices::PriceDb;
+use crate::reader::{click_target, BagItem, DarkSwordsReader, GameSnapshot, ShopSnapshot};
+use crate::ui::theme;
+use crate::web_market::{self, WebListing};
+use crate::world_db::WorldDb;
+use state::*;
+
+/// Below this window width the UI switches to the compact overlay layout.
+pub const WIDE_BREAKPOINT: f32 = 720.0;
+
+pub struct TrackerApp {
+    reader: Option<DarkSwordsReader>,
+    snapshot: Option<GameSnapshot>,
+    status: String,
+    active_tab: ActiveTab,
+    last_poll: Instant,
+    poll_ms: u64,
+    always_on_top: bool,
+    last_read_us: u128,
+    auto_collect: bool,
+    auto_collect_ms: u64,
+    last_collect: Instant,
+    last_loc_id: i32,
+    collect_count: u64,
+    auto_num0: bool,
+    auto_num0_ms: u64,
+    last_num0: Instant,
+    num0_count: u64,
+    numpad_enabled: bool,
+    selected_target: usize,   // 0-based index
+    num_was_down: [bool; 10], // Num 0..Num 9
+    price_db: PriceDb,
+    current_shop: Option<ShopSnapshot>,
+    bag_items: Vec<BagItem>,
+    last_shop_poll: Instant,
+    price_subtab: PriceSubTab,
+    price_search: String,
+    price_sort: PriceSort,
+    price_sort_asc: bool,
+    web_query: String,
+    web_results: Vec<WebListing>,
+    web_status: String,
+    web_loading: bool,
+    web_rx: Option<Receiver<(String, Result<Vec<WebListing>, String>)>>,
+    web_sort: WebSort,
+    web_sort_asc: bool,
+    web_filter: WebFilter,
+    shop_sort: ShopSort,
+    shop_sort_asc: bool,
+    bag_sort: BagSort,
+    bag_sort_asc: bool,
+    world_db: WorldDb,
+    world_subtab: WorldSubTab,
+    world_search: String,
+    mob_sort: MobSort,
+    mob_sort_asc: bool,
+    loc_sort: LocSort,
+    loc_sort_asc: bool,
+    drop_sort: DropSort,
+    drop_sort_asc: bool,
+    prev_bag_counts: Option<HashMap<i32, usize>>,
+    prev_gold: u64,
+    last_mob_in_room: Option<(String, i32, String, Instant)>,
+    last_drop_note: String,
+    bag_sync_running: bool,
+    bag_sync_rx: Option<Receiver<(i32, String, Vec<WebListing>)>>,
+    bag_sync_progress: String,
+    bag_sync_total: usize,
+    bag_sync_done: usize,
+    bag_market_idx: HashMap<i32, usize>,
+    shop_map_rx: Option<Receiver<HashMap<String, Vec<(String, i32)>>>>,
+    skill_filter: SkillFilter,
+    skill_search: String,
+    skill_sort_by_level: bool,
+
+    // ── Redesign UI state ──
+    /// Latest event, shown in the status bar.
+    event: Option<AppEvent>,
+    /// Compact layout: automation drawer open.
+    show_automation: bool,
+    /// Prices: "Clear DB" awaiting confirmation.
+    confirm_clear_db: bool,
+    /// Actions requested by tabs this frame.
+    pending: Vec<UiAction>,
+    /// `DS_TRACKER_DEMO=1`: show sample data without the game (for screenshots / UI work).
+    demo: bool,
+    /// Async in-game item sprite cache (`flow.darkswords.net/darkswords/items/{id}.gif`).
+    item_icons: item_icons::ItemIconCache,
+}
+
+impl TrackerApp {
+    pub fn new() -> Self {
+        let demo = std::env::var_os("DS_TRACKER_DEMO").is_some();
+        let mut app = Self {
+            reader: None,
+            snapshot: None,
+            status: "Searching for DarkSwords.exe...".into(),
+            active_tab: ActiveTab::Overview,
+            last_poll: Instant::now() - Duration::from_secs(10),
+            poll_ms: 80,
+            always_on_top: false,
+            last_read_us: 0,
+            auto_collect: false,
+            auto_collect_ms: 600,
+            last_collect: Instant::now() - Duration::from_secs(10),
+            last_loc_id: 0,
+            collect_count: 0,
+            auto_num0: false,
+            auto_num0_ms: 600,
+            last_num0: Instant::now() - Duration::from_secs(10),
+            num0_count: 0,
+            numpad_enabled: true,
+            selected_target: 0,
+            num_was_down: [false; 10],
+            price_db: PriceDb::load(),
+            current_shop: None,
+            bag_items: Vec::new(),
+            last_shop_poll: Instant::now() - Duration::from_secs(10),
+            price_subtab: PriceSubTab::WebSearch,
+            price_search: String::new(),
+            price_sort: PriceSort::Name,
+            price_sort_asc: true,
+            web_query: String::new(),
+            web_results: Vec::new(),
+            web_status: "Search live player shops on darkswords.net (Sell & Buy orders)".into(),
+            web_loading: false,
+            web_rx: None,
+            web_sort: WebSort::Sell,
+            web_sort_asc: true,
+            web_filter: WebFilter::All,
+            shop_sort: ShopSort::Price,
+            shop_sort_asc: true,
+            bag_sort: BagSort::TotalValue,
+            bag_sort_asc: false,
+            world_db: WorldDb::load(),
+            world_subtab: WorldSubTab::Mobs,
+            world_search: String::new(),
+            mob_sort: MobSort::Level,
+            mob_sort_asc: true,
+            loc_sort: LocSort::Mobs,
+            loc_sort_asc: false,
+            drop_sort: DropSort::Count,
+            drop_sort_asc: false,
+            prev_bag_counts: None,
+            prev_gold: 0,
+            last_mob_in_room: None,
+            last_drop_note: String::new(),
+            bag_sync_running: false,
+            bag_sync_rx: None,
+            bag_sync_progress: String::new(),
+            bag_sync_total: 0,
+            bag_sync_done: 0,
+            bag_market_idx: HashMap::new(),
+            shop_map_rx: {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    if let Ok(map) = web_market::fetch_shop_locations() {
+                        let _ = tx.send(map);
+                    }
+                });
+                Some(rx)
+            },
+            skill_filter: SkillFilter::All,
+            skill_search: String::new(),
+            skill_sort_by_level: true,
+            event: None,
+            show_automation: false,
+            confirm_clear_db: false,
+            pending: Vec::new(),
+            demo,
+            item_icons: item_icons::ItemIconCache::new(),
+        };
+        if demo {
+            demo::install(&mut app);
+        } else {
+            app.poll();
+        }
+        app
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+        ctx.input(|i| {
+            if !i.modifiers.command {
+                return;
+            }
+            for (k, tab) in keys.iter().zip(ActiveTab::ALL) {
+                if i.key_pressed(*k) {
+                    self.active_tab = tab;
+                }
+            }
+        });
+    }
+
+    fn process_actions(&mut self, ctx: &egui::Context) {
+        for action in std::mem::take(&mut self.pending) {
+            match action {
+                UiAction::WebSearch(q) => {
+                    self.active_tab = ActiveTab::Prices;
+                    self.start_web_search(q);
+                }
+                UiAction::MoveTo(id, label) => self.navigate_to_location(ctx, id, &label),
+                UiAction::ClickTarget(i) => {
+                    if let Some(s) = &self.snapshot {
+                        if let Some(t) = s.targets.get(i) {
+                            self.selected_target = i;
+                            click_target(s.target_hwnd, t.click_x, t.click_y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for TrackerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.demo && self.last_poll.elapsed() >= Duration::from_millis(self.poll_ms) {
+            self.poll();
+        }
+        // Background jobs are collected every frame, regardless of the visible tab.
+        self.poll_web_search();
+        self.poll_bag_market_sync();
+        self.poll_shop_map();
+        self.item_icons.poll(ctx);
+        ctx.request_repaint_after(Duration::from_millis(self.poll_ms));
+
+        self.handle_shortcuts(ctx);
+
+        let wide = ctx.screen_rect().width() >= WIDE_BREAKPOINT;
+
+        // Order matters: full-width status bar first, then nav, then content.
+        self.status_bar(ctx, wide);
+        if wide {
+            self.sidebar(ctx);
+        } else {
+            self.compact_header(ctx);
+        }
+
+        let margin = if wide {
+            Margin::symmetric(22, 16)
+        } else {
+            Margin::symmetric(10, 10)
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(margin))
+            .show(ctx, |ui| {
+                let snap = self.snapshot.take();
+                match (&snap, self.active_tab) {
+                    (None, tab) if tab.needs_game() => self.render_waiting(ui),
+                    (Some(s), ActiveTab::Overview) => self.render_overview_tab(ui, s, wide),
+                    (Some(s), ActiveTab::Gear) => self.render_gear_tab(ui, s),
+                    (Some(s), ActiveTab::Skills) => self.render_skills_tab(ui, s),
+                    (_, ActiveTab::Prices) => self.render_prices_tab(ui),
+                    (_, ActiveTab::World) => self.render_world_tab(ui, snap.as_ref()),
+                    _ => {}
+                }
+                self.snapshot = snap;
+            });
+
+        self.process_actions(ctx);
+    }
+}

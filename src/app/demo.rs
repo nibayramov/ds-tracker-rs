@@ -1,0 +1,195 @@
+//! `DS_TRACKER_DEMO=1` sample data so the UI can be previewed without the game.
+//! Never touches the game process; polling is disabled in demo mode.
+
+use crate::reader::{
+    BagItem, FullStatEntry, GameSnapshot, GearItem, GearStats, GuildInfo, LocationInfo,
+    ShopItem, ShopSnapshot, SkillInfo, StatRow, StatsInfo, TargetInfo,
+};
+use crate::web_market::WebListing;
+
+use super::TrackerApp;
+
+fn row(base: i32, guild: i32, eq: i32, magic: i32, presents: i32) -> StatRow {
+    StatRow {
+        base,
+        guild,
+        eq,
+        magic,
+        presents,
+        total: base + guild + eq + magic + presents,
+    }
+}
+
+fn gear(
+    order: u8,
+    slot: &str,
+    name: &str,
+    ench: &str,
+    lvl: i32,
+    dur: (i32, i32),
+    stats: GearStats,
+) -> GearItem {
+    GearItem {
+        slot_order: order,
+        slot: slot.into(),
+        item_id: 1000 + order as i32,
+        unique_id: 0,
+        full_name: if ench.is_empty() {
+            name.into()
+        } else {
+            format!("{name} {ench}")
+        },
+        base_name: name.into(),
+        enchants: ench.into(),
+        is_artifact: !ench.is_empty(),
+        item_level: lvl,
+        durability: dur.0,
+        max_durability: dur.1,
+        weight: 3 + order as i32 % 4,
+        stats,
+    }
+}
+
+pub fn install(app: &mut TrackerApp) {
+    let stats = StatsInfo {
+        con: row(18, 4, 6, 2, 0),
+        str_stat: row(14, 2, 3, 0, 0),
+        dex: row(26, 6, 11, 4, 2),
+        int_stat: row(9, 0, 1, 0, 0),
+        hp_total: 412,
+        mp_total: 96,
+        table: vec![
+            FullStatEntry { name: "CON", group: 0, row: row(18, 4, 6, 2, 0) },
+            FullStatEntry { name: "STR", group: 0, row: row(14, 2, 3, 0, 0) },
+            FullStatEntry { name: "DEX", group: 0, row: row(26, 6, 11, 4, 2) },
+            FullStatEntry { name: "INT", group: 0, row: row(9, 0, 1, 0, 0) },
+            FullStatEntry { name: "MIN.DAM", group: 1, row: row(12, 3, 8, 0, 0) },
+            FullStatEntry { name: "MAX.DAM", group: 1, row: row(19, 3, 14, 0, 0) },
+            FullStatEntry { name: "CHTH", group: 1, row: row(41, 8, 6, 3, 0) },
+            FullStatEntry { name: "AC", group: 1, row: row(22, 4, 31, 0, 0) },
+            FullStatEntry { name: "ABS", group: 1, row: row(0, 0, 7, 0, 0) },
+            FullStatEntry { name: "HP", group: 2, row: row(320, 40, 52, 0, 0) },
+            FullStatEntry { name: "MP", group: 2, row: row(80, 0, 16, 0, 0) },
+            FullStatEntry { name: "HP REGEN", group: 2, row: row(3, 1, 2, 0, 0) },
+            FullStatEntry { name: "Fire resist", group: 3, row: row(0, 0, 12, 0, 0) },
+            FullStatEntry { name: "Cold resist", group: 3, row: row(0, 0, 5, 0, 0) },
+            FullStatEntry { name: "Lightning resist", group: 3, row: row(0, 0, 0, -4, 0) },
+        ],
+        ..Default::default()
+    };
+
+    let g = |f: fn(&mut GearStats)| {
+        let mut s = GearStats::default();
+        f(&mut s);
+        s
+    };
+
+    let snap = GameSnapshot {
+        name: "Elaril Nightbloom".into(),
+        level: 37,
+        experience: 1_284_530,
+        gold: 48_215,
+        bank_gold: 1_302_900,
+        currencies: vec![("Honor".into(), 1_420), ("Event tokens".into(), 36)],
+        location: LocationInfo {
+            location_id: 2417,
+            location_name: "Whispering Glade".into(),
+            x: 41,
+            y: 17,
+            region_id: 12,
+            region: "Elderwood Forest".into(),
+            kingdom: "Sylvaran".into(),
+            world: "Arkadia".into(),
+        },
+        stats,
+        guilds: vec![
+            GuildInfo { name: "Rogues".into(), level: 18 },
+            GuildInfo { name: "Rangers".into(), level: 12 },
+            GuildInfo { name: "Assassins".into(), level: 7 },
+            GuildInfo { name: "Druids".into(), level: 3 },
+        ],
+        skills: vec![
+            SkillInfo { name: "Dual Wield".into(), level: 14 },
+            SkillInfo { name: "Daggers".into(), level: 17 },
+            SkillInfo { name: "Dodge".into(), level: 11 },
+            SkillInfo { name: "Critical Strike".into(), level: 9 },
+            SkillInfo { name: "Stealth".into(), level: 6 },
+            SkillInfo { name: "Meditation".into(), level: 4 },
+        ],
+        spells: vec![
+            SkillInfo { name: "Poison Blade".into(), level: 8 },
+            SkillInfo { name: "Haste".into(), level: 5 },
+            SkillInfo { name: "Heal".into(), level: 3 },
+        ],
+        gear: vec![
+            gear(0, "Head", "Shadow Hood", "", 32, (88, 100), g(|s| { s.ac = 6; s.dex = 2; })),
+            gear(1, "Neck", "Amulet of Vigor", "[*] of the Bear", 30, (0, 0), g(|s| { s.con = 3; s.hp = 25; })),
+            gear(3, "Armor", "Nightstalker Leather", "", 35, (61, 120), g(|s| { s.ac = 14; s.abs = 4; s.dex = 3; })),
+            gear(4, "Gloves", "Viper Grips", "", 28, (19, 60), g(|s| { s.chth = 4; s.dex = 2; })),
+            gear(6, "Legs", "Ranger Leggings", "", 30, (70, 80), g(|s| { s.ac = 7; s.fire_res = 12; })),
+            gear(7, "Boots", "Silent Treads", "", 29, (44, 60), g(|s| { s.ac = 4; s.dex = 2; })),
+            gear(8, "Main Hand", "Fang of Ishtar", "[*] Venomous +3", 36, (142, 150), g(|s| { s.base_min_dam = 5; s.base_max_dam = 9; s.bonus_dam = 3; s.vampire = 2; })),
+            gear(9, "Off Hand", "Duskblade", "", 34, (97, 150), g(|s| { s.base_min_dam = 3; s.base_max_dam = 5; s.chth = 2; })),
+            gear(10, "Left Ring", "Ring of Cunning", "", 25, (0, 0), g(|s| { s.dex = 2; s.int_stat = 1; })),
+        ],
+        target_hwnd: 0,
+        targets: vec![
+            TargetInfo { index: 1, is_mob: true, level: 36, label: "Forest Wolf".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 2, is_mob: true, level: 38, label: "Elder Treant".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 3, is_mob: true, level: 35, label: "Wild Boar".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 4, is_mob: false, level: 0, label: "pers Thoran".into(), click_x: 0, click_y: 0 },
+        ],
+    };
+
+    app.snapshot = Some(snap);
+    app.status = "Demo mode (sample data)".into();
+    app.bag_items = vec![
+        BagItem { item_id: 501, name: "Wolf Pelt".into(), count: 14 },
+        BagItem { item_id: 502, name: "Dog Fang".into(), count: 32 },
+        BagItem { item_id: 503, name: "Treant Heartwood".into(), count: 2 },
+        BagItem { item_id: 504, name: "Healing Potion".into(), count: 9 },
+        BagItem { item_id: 505, name: "Boar Tusk".into(), count: 6 },
+    ];
+    app.current_shop = Some(ShopSnapshot {
+        shop_id: "demo".into(),
+        shop_name: "Glade Outfitters".into(),
+        items: vec![
+            ShopItem { item_id: 504, name: "Healing Potion".into(), price: 120, buy_price: 60, qty: 40, ..Default::default() },
+            ShopItem { item_id: 506, name: "Mana Potion".into(), price: 150, buy_price: 0, qty: 25, ..Default::default() },
+            ShopItem { item_id: 501, name: "Wolf Pelt".into(), price: 0, buy_price: 85, qty: 100, ..Default::default() },
+            ShopItem { item_id: 507, name: "Hunter's Arrows (x50)".into(), price: 340, buy_price: 0, qty: 12, ..Default::default() },
+        ],
+    });
+    let wl = |shop: &str, town: &str, loc: &str, item: &str, sell: u64, buy: u64, qty: u64| WebListing {
+        shop_name: shop.into(),
+        town: town.into(),
+        loc_code: loc.into(),
+        item_name: item.into(),
+        item_details: String::new(),
+        item_code: String::new(),
+        sell_price: sell,
+        buy_price: buy,
+        qty,
+    };
+    app.web_query = "Dog Fang".into();
+    app.web_results = vec![
+        wl("Fangs & Furs", "Seastone", "#1204", "Dog Fang", 95, 0, 120),
+        wl("Old Mira's Goods", "Seastone", "#1188", "Dog Fang", 110, 70, 40),
+        wl("Northgate Trading", "Frostmere", "#3310", "Dog Fang", 0, 82, 300),
+        wl("Twin Moons Bazaar", "Elderwood", "#2402", "Dog Fang", 102, 0, 18),
+        wl("Ironhand Supply", "Dun Karak", "#4021", "Dog Fang", 0, 76, 75),
+    ];
+    app.web_status = "Found 5 listings for \"Dog Fang\" (demo)".into();
+    app.last_drop_note = "Drop: Forest Wolf → Wolf Pelt (+1)".into();
+    app.notify(super::state::EventKind::Drop, "Drop: Forest Wolf → Wolf Pelt (+1)");
+
+    if let Ok(v) = std::env::var("DS_TRACKER_DEMO") {
+        app.active_tab = match v.to_lowercase().as_str() {
+            "gear" => super::state::ActiveTab::Gear,
+            "skills" => super::state::ActiveTab::Skills,
+            "prices" => super::state::ActiveTab::Prices,
+            "world" => super::state::ActiveTab::World,
+            _ => super::state::ActiveTab::Overview,
+        };
+    }
+}

@@ -1,0 +1,493 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::reader::ShopSnapshot;
+
+#[derive(Clone, Debug)]
+pub struct PriceEntry {
+    pub timestamp_secs: u64,
+    pub shop_id: String,
+    pub shop_name: String,
+    pub location: String,
+    pub location_id: i32,
+    pub item_id: i32,
+    pub item_name: String,
+    pub level: i32,
+    pub price: u64,
+    pub qty: i32,
+    pub side: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ItemPriceSummary {
+    pub item_id: i32,
+    pub item_name: String,
+    pub min_price: u64,
+    pub max_price: u64,
+    pub avg_price: u64,
+    pub listings: Vec<PriceEntry>,
+}
+
+pub struct PriceDb {
+    path: PathBuf,
+    entries: HashMap<(String, i32, String), PriceEntry>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn sanitize_tsv(s: &str) -> String {
+    s.replace(['\t', '\r', '\n'], " ").trim().to_string()
+}
+
+pub fn format_ago(ts: u64) -> String {
+    let now = now_secs();
+    if ts == 0 || ts > now {
+        return "just now".into();
+    }
+    let diff = now - ts;
+    if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86400)
+    }
+}
+
+fn norm_side(side: &str) -> String {
+    if side.eq_ignore_ascii_case("Buy") || side.eq_ignore_ascii_case("Alt") {
+        "Buy".to_string()
+    } else {
+        "Sell".to_string()
+    }
+}
+
+fn entry_key(shop_name: &str, item_id: i32, side: &str) -> (String, i32, String) {
+    (shop_name.trim().to_lowercase(), item_id, norm_side(side))
+}
+
+impl PriceDb {
+    pub fn load() -> Self {
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("ds_prices.tsv")))
+            .unwrap_or_else(|| PathBuf::from("ds_prices.tsv"));
+
+        let mut db = Self {
+            path,
+            entries: HashMap::new(),
+        };
+
+        if let Ok(content) = fs::read_to_string(&db.path) {
+            for line in content.lines().skip(1) {
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() < 10 {
+                    continue;
+                }
+                let Ok(timestamp_secs) = cols[0].parse::<u64>() else {
+                    continue;
+                };
+                let shop_id = cols[1].to_string();
+                let shop_name = cols[2].to_string();
+                let location = cols[3].to_string();
+                let Ok(item_id) = cols[4].parse::<i32>() else {
+                    continue;
+                };
+                let item_name = cols[5].to_string();
+                let level = cols[6].parse::<i32>().unwrap_or(0);
+                let Ok(price) = cols[7].parse::<u64>() else {
+                    continue;
+                };
+                let qty = cols[8].parse::<i32>().unwrap_or(1);
+                let side = norm_side(cols[9]);
+                let location_id = cols.get(10).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+
+                let key = entry_key(&shop_name, item_id, &side);
+                let replace = match db.entries.get(&key) {
+                    Some(prev) => timestamp_secs >= prev.timestamp_secs,
+                    None => true,
+                };
+                if replace {
+                    db.entries.insert(
+                        key,
+                        PriceEntry {
+                            timestamp_secs,
+                            shop_id,
+                            shop_name,
+                            location,
+                            location_id,
+                            item_id,
+                            item_name,
+                            level,
+                            price,
+                            qty,
+                            side,
+                        },
+                    );
+                }
+            }
+        }
+
+        db
+    }
+
+    pub fn save(&self) {
+        let mut lines = Vec::with_capacity(self.entries.len() + 1);
+        lines.push(
+            "timestamp\tshop_id\tshop_name\tlocation\titem_id\titem_name\tlevel\tprice\tqty\tside\tlocation_id"
+                .to_string(),
+        );
+        let mut sorted: Vec<&PriceEntry> = self.entries.values().collect();
+        sorted.sort_by(|a, b| {
+            a.item_name
+                .cmp(&b.item_name)
+                .then_with(|| a.price.cmp(&b.price))
+                .then_with(|| a.shop_id.cmp(&b.shop_id))
+        });
+        for e in sorted {
+            lines.push(format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                e.timestamp_secs,
+                sanitize_tsv(&e.shop_id),
+                sanitize_tsv(&e.shop_name),
+                sanitize_tsv(&e.location),
+                e.item_id,
+                sanitize_tsv(&e.item_name),
+                e.level,
+                e.price,
+                e.qty,
+                sanitize_tsv(&e.side),
+                e.location_id,
+            ));
+        }
+        let _ = fs::write(&self.path, lines.join("\n"));
+    }
+
+    pub fn ingest_shop(
+        &mut self,
+        shop: &ShopSnapshot,
+        location_label: &str,
+        location_id: i32,
+    ) -> usize {
+        if shop.items.is_empty() {
+            return 0;
+        }
+        let ts = now_secs();
+        let mut changed = 0usize;
+
+        let mut seen_sell: std::collections::HashSet<i32> = std::collections::HashSet::new();
+        let mut seen_buy: std::collections::HashSet<i32> = std::collections::HashSet::new();
+
+        for item in &shop.items {
+            // 1. Record Sell price (what shop sells item for, +0x18)
+            if item.price > 0 {
+                let side_sell = if item.side.eq_ignore_ascii_case("Buy") {
+                    seen_buy.insert(item.item_id);
+                    "Buy".to_string()
+                } else {
+                    seen_sell.insert(item.item_id);
+                    "Sell".to_string()
+                };
+                let key = entry_key(&shop.shop_name, item.item_id, &side_sell);
+                let should_update = match self.entries.get(&key) {
+                    Some(prev) => {
+                        prev.price != item.price
+                            || prev.qty != item.qty
+                            || prev.item_name != item.name
+                            || (prev.location_id == 0 && location_id > 0)
+                            || ts.saturating_sub(prev.timestamp_secs) >= 60
+                    }
+                    None => true,
+                };
+                if should_update {
+                    self.entries.insert(
+                        key,
+                        PriceEntry {
+                            timestamp_secs: ts,
+                            shop_id: shop.shop_id.clone(),
+                            shop_name: shop.shop_name.clone(),
+                            location: location_label.to_string(),
+                            location_id,
+                            item_id: item.item_id,
+                            item_name: item.name.clone(),
+                            level: item.level,
+                            price: item.price,
+                            qty: item.qty,
+                            side: side_sell,
+                        },
+                    );
+                    changed += 1;
+                }
+            }
+
+            // 2. Record Buy Order price (green number — what shop pays you, +0x20)
+            if item.buy_price > 0 {
+                seen_buy.insert(item.item_id);
+                let key = entry_key(&shop.shop_name, item.item_id, "Buy");
+                let should_update = match self.entries.get(&key) {
+                    Some(prev) => {
+                        prev.price != item.buy_price
+                            || prev.qty != item.qty
+                            || prev.item_name != item.name
+                            || (prev.location_id == 0 && location_id > 0)
+                            || ts.saturating_sub(prev.timestamp_secs) >= 60
+                    }
+                    None => true,
+                };
+                if should_update {
+                    self.entries.insert(
+                        key,
+                        PriceEntry {
+                            timestamp_secs: ts,
+                            shop_id: shop.shop_id.clone(),
+                            shop_name: shop.shop_name.clone(),
+                            location: location_label.to_string(),
+                            location_id,
+                            item_id: item.item_id,
+                            item_name: item.name.clone(),
+                            level: item.level,
+                            price: item.buy_price,
+                            qty: item.qty,
+                            side: "Buy".to_string(),
+                        },
+                    );
+                    changed += 1;
+                }
+            }
+        }
+
+        // 3. Prune stale Sell/Buy entries for this shop that are no longer active in-game!
+        let before_len = self.entries.len();
+        self.entries.retain(|(sname, iid, side), _| {
+            if !sname.eq_ignore_ascii_case(&shop.shop_name) {
+                return true;
+            }
+            if side.eq_ignore_ascii_case("Buy") || side.eq_ignore_ascii_case("Alt") {
+                seen_buy.contains(iid)
+            } else {
+                seen_sell.contains(iid)
+            }
+        });
+        changed += before_len.saturating_sub(self.entries.len());
+
+        if changed > 0 {
+            self.save();
+        }
+        changed
+    }
+
+    pub fn clear_buys_for_item(&mut self, item_id: i32) {
+        self.entries.retain(|_, e| {
+            !(e.item_id == item_id && e.side.eq_ignore_ascii_case("Buy"))
+        });
+    }
+
+    pub fn ingest_web_listing(
+        &mut self,
+        item_id: i32,
+        item_name: &str,
+        shop_name: &str,
+        town: &str,
+        location_id: i32,
+        price: u64,
+        qty: i32,
+        side: &str,
+    ) {
+        if item_id <= 0 || shop_name.is_empty() || price == 0 {
+            return;
+        }
+        let side_n = norm_side(side);
+        let key = entry_key(shop_name, item_id, &side_n);
+        self.entries.insert(
+            key,
+            PriceEntry {
+                timestamp_secs: now_secs(),
+                shop_id: format!("web:{location_id}"),
+                shop_name: shop_name.to_string(),
+                location: town.to_string(),
+                location_id,
+                item_id,
+                item_name: item_name.to_string(),
+                level: 0,
+                price,
+                qty,
+                side: side_n,
+            },
+        );
+    }
+
+    /// Best market to sell an item: ONLY highest Buy Order (what shops actually pay you).
+    pub fn best_sell_target(&self, item_id: i32) -> Option<PriceEntry> {
+        self.entries
+            .values()
+            .filter(|e| {
+                e.item_id == item_id
+                    && (e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt"))
+                    && e.price > 0
+            })
+            .max_by(|a, b| a.price.cmp(&b.price).then_with(|| (a.location_id > 0).cmp(&(b.location_id > 0))))
+            .cloned()
+    }
+
+    /// Summary of Buy Order prices only (what shops pay you when selling).
+    pub fn buy_summary_for_item(&self, item_id: i32) -> Option<ItemPriceSummary> {
+        let mut listings: Vec<PriceEntry> = self
+            .entries
+            .values()
+            .filter(|e| {
+                e.item_id == item_id
+                    && (e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt"))
+                    && e.price > 0
+            })
+            .cloned()
+            .collect();
+        if listings.is_empty() {
+            return None;
+        }
+        listings.sort_by(|a, b| b.price.cmp(&a.price)); // highest buy order first
+        let max_price = listings.first().map(|e| e.price).unwrap_or(0);
+        let min_price = listings.last().map(|e| e.price).unwrap_or(0);
+        let sum: u128 = listings.iter().map(|e| e.price as u128).sum();
+        let avg_price = (sum / listings.len().max(1) as u128) as u64;
+        let item_name = listings
+            .first()
+            .map(|e| e.item_name.clone())
+            .unwrap_or_else(|| format!("Item #{item_id}"));
+        Some(ItemPriceSummary {
+            item_id,
+            item_name,
+            min_price,
+            max_price,
+            avg_price,
+            listings,
+        })
+    }
+
+    /// Fill missing location_ids using the darkswords.net/library/shop-map catalog.
+    pub fn backfill_location_ids(
+        &mut self,
+        catalog: &HashMap<String, Vec<(String, i32)>>,
+    ) -> usize {
+        let mut filled = 0usize;
+        for e in self.entries.values_mut() {
+            if e.location_id > 0 {
+                continue;
+            }
+            if let Some(branches) = catalog.get(&e.shop_name.to_lowercase()) {
+                let loc_lower = e.location.to_lowercase();
+                let picked = branches
+                    .iter()
+                    .find(|(town, _)| !town.is_empty() && loc_lower.contains(&town.to_lowercase()))
+                    .or_else(|| branches.first());
+                if let Some((town, lid)) = picked {
+                    e.location_id = *lid;
+                    if e.location.is_empty() && !town.is_empty() {
+                        e.location = town.clone();
+                    }
+                    filled += 1;
+                }
+            }
+        }
+        if filled > 0 {
+            self.save();
+        }
+        filled
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.save();
+    }
+
+    pub fn total_listings(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn unique_item_count(&self) -> usize {
+        let mut ids = std::collections::HashSet::new();
+        for e in self.entries.values() {
+            ids.insert(e.item_id);
+        }
+        ids.len()
+    }
+
+    pub fn unique_shop_count(&self) -> usize {
+        let mut shops = std::collections::HashSet::new();
+        for e in self.entries.values() {
+            shops.insert(e.shop_id.as_str());
+        }
+        shops.len()
+    }
+
+    pub fn path_display(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+
+    pub fn summaries(&self) -> Vec<ItemPriceSummary> {
+        let mut by_item: HashMap<i32, Vec<PriceEntry>> = HashMap::new();
+        for e in self.entries.values() {
+            by_item.entry(e.item_id).or_default().push(e.clone());
+        }
+
+        let mut out = Vec::with_capacity(by_item.len());
+        for (item_id, mut listings) in by_item {
+            listings.sort_by_key(|e| e.price);
+            let min_price = listings.first().map(|e| e.price).unwrap_or(0);
+            let max_price = listings.last().map(|e| e.price).unwrap_or(0);
+            let sum: u128 = listings.iter().map(|e| e.price as u128).sum();
+            let avg_price = (sum / listings.len().max(1) as u128) as u64;
+            let item_name = listings
+                .first()
+                .map(|e| e.item_name.clone())
+                .unwrap_or_else(|| format!("Item #{item_id}"));
+
+            out.push(ItemPriceSummary {
+                item_id,
+                item_name,
+                min_price,
+                max_price,
+                avg_price,
+                listings,
+            });
+        }
+        out
+    }
+
+    pub fn summary_for_item(&self, item_id: i32) -> Option<ItemPriceSummary> {
+        let mut listings: Vec<PriceEntry> = self
+            .entries
+            .values()
+            .filter(|e| e.item_id == item_id)
+            .cloned()
+            .collect();
+        if listings.is_empty() {
+            return None;
+        }
+        listings.sort_by_key(|e| e.price);
+        let min_price = listings.first().map(|e| e.price).unwrap_or(0);
+        let max_price = listings.last().map(|e| e.price).unwrap_or(0);
+        let sum: u128 = listings.iter().map(|e| e.price as u128).sum();
+        let avg_price = (sum / listings.len().max(1) as u128) as u64;
+        let item_name = listings
+            .first()
+            .map(|e| e.item_name.clone())
+            .unwrap_or_else(|| format!("Item #{item_id}"));
+        Some(ItemPriceSummary {
+            item_id,
+            item_name,
+            min_price,
+            max_price,
+            avg_price,
+            listings,
+        })
+    }
+}

@@ -1,0 +1,1598 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+
+use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Memory::{
+    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, PAGE_EXECUTE_READWRITE,
+    PAGE_READWRITE,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, SendMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTEXT,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct LocationInfo {
+    pub location_id: i32,
+    pub location_name: String,
+    pub x: i32,
+    pub y: i32,
+    pub region_id: i32,
+    pub region: String,
+    pub kingdom: String,
+    pub world: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StatRow {
+    pub base: i32,
+    pub guild: i32,
+    pub eq: i32,
+    pub magic: i32,
+    pub presents: i32,
+    pub total: i32,
+}
+
+impl StatRow {
+    pub fn computed_total(&self) -> i32 {
+        if self.total != 0 {
+            self.total
+        } else {
+            self.base + self.guild + self.eq + self.magic + self.presents
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FullStatEntry {
+    pub name: &'static str,
+    pub group: u8,
+    pub row: StatRow,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StatsInfo {
+    pub con: StatRow,
+    pub str_stat: StatRow,
+    pub dex: StatRow,
+    pub int_stat: StatRow,
+    pub hp_total: i32,
+    pub mp_total: i32,
+    pub dam_guild: i32,
+    pub chth_guild: i32,
+    pub ac_guild: i32,
+    pub table: Vec<FullStatEntry>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GearStats {
+    pub con: i32,
+    pub str_stat: i32,
+    pub dex: i32,
+    pub int_stat: i32,
+    pub base_min_dam: i32,
+    pub base_max_dam: i32,
+    pub bonus_dam: i32,
+    pub abs: i32,
+    pub chth: i32,
+    pub ac: i32,
+    pub chtc: i32,
+    pub mag_dam: i32,
+    pub hp: i32,
+    pub mp: i32,
+    pub hp_regen: i32,
+    pub mp_regen: i32,
+    pub fire_res: i32,
+    pub cold_res: i32,
+    pub light_res: i32,
+    pub vampire: i32,
+    pub reflection: i32,
+    pub soaking: i32,
+}
+
+impl GearStats {
+    pub fn tags(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        if self.base_min_dam > 0 || self.base_max_dam > 0 {
+            out.push((
+                format!("Damage {}-{}", self.base_min_dam, self.base_max_dam),
+                "dmg",
+            ));
+        }
+        if self.bonus_dam != 0 {
+            out.push((format!("+{} Damage", self.bonus_dam), "dmg"));
+        }
+        if self.str_stat != 0 {
+            out.push((format!("+{} Strength", self.str_stat), "str"));
+        }
+        if self.dex != 0 {
+            out.push((format!("+{} Dexterity", self.dex), "dex"));
+        }
+        if self.con != 0 {
+            out.push((format!("+{} Constitution", self.con), "con"));
+        }
+        if self.int_stat != 0 {
+            out.push((format!("+{} Intelligence", self.int_stat), "int"));
+        }
+        if self.chth != 0 {
+            out.push((format!("+{} Chance to Hit", self.chth), "combat"));
+        }
+        if self.ac != 0 {
+            out.push((format!("+{} Armor Class", self.ac), "combat"));
+        }
+        if self.abs != 0 {
+            out.push((format!("+{} Absorption", self.abs), "combat"));
+        }
+        if self.chtc != 0 {
+            out.push((format!("+{} Chance to Cast", self.chtc), "magic"));
+        }
+        if self.mag_dam != 0 {
+            out.push((format!("+{} Magic Damage", self.mag_dam), "magic"));
+        }
+        if self.hp != 0 {
+            out.push((format!("+{} Health", self.hp), "hp"));
+        }
+        if self.mp != 0 {
+            out.push((format!("+{} Mana", self.mp), "mp"));
+        }
+        if self.hp_regen != 0 {
+            out.push((format!("+{} HP Regen", self.hp_regen), "hp"));
+        }
+        if self.mp_regen != 0 {
+            out.push((format!("+{} MP Regen", self.mp_regen), "mp"));
+        }
+        if self.fire_res != 0 {
+            out.push((format!("Fire Resist +{}", self.fire_res), "fire"));
+        }
+        if self.cold_res != 0 {
+            out.push((format!("Cold Resist +{}", self.cold_res), "cold"));
+        }
+        if self.light_res != 0 {
+            out.push((format!("Lightning Resist +{}", self.light_res), "light"));
+        }
+        if self.vampire != 0 {
+            out.push((format!("Vampire {}%", self.vampire), "special"));
+        }
+        if self.reflection != 0 {
+            out.push((format!("Reflection {}%", self.reflection), "special"));
+        }
+        if self.soaking != 0 {
+            out.push((format!("Soaking {}%", self.soaking), "special"));
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GearItem {
+    pub slot_order: u8,
+    pub slot: String,
+    pub item_id: i32,
+    pub unique_id: i32,
+    pub full_name: String,
+    pub base_name: String,
+    pub enchants: String,
+    pub is_artifact: bool,
+    pub item_level: i32,
+    pub durability: i32,
+    pub max_durability: i32,
+    pub weight: i32,
+    pub stats: GearStats,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CachedGearMeta {
+    full_name: String,
+    base_name: String,
+    enchants: String,
+    is_artifact: bool,
+    item_level: i32,
+    max_durability: i32,
+    weight: i32,
+    stats: GearStats,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GuildInfo {
+    pub name: String,
+    pub level: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SkillInfo {
+    pub name: String,
+    pub level: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TargetInfo {
+    pub index: usize,
+    pub is_mob: bool,
+    pub level: i32,
+    pub label: String,
+    pub click_x: i32,
+    pub click_y: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KnownDrop {
+    pub item_id: i32,
+    pub item_name: String,
+    pub craft_use: String,
+    pub mob_name: String,
+    pub region_hint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShopItem {
+    pub item_id: i32,
+    pub name: String,
+    pub description: String,
+    pub level: i32,
+    pub price: u64,     // Sell price (what shop sells for, +0x18)
+    pub buy_price: u64, // Buy order price (what shop pays you, +0x20)
+    pub qty: i32,       // Stock quantity (+0x0C)
+    pub side: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShopSnapshot {
+    pub shop_id: String,
+    pub shop_name: String,
+    pub items: Vec<ShopItem>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BagItem {
+    pub item_id: i32,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GameSnapshot {
+    pub name: String,
+    pub level: i32,
+    pub experience: i32,
+    pub gold: u64,
+    pub bank_gold: u64,
+    pub currencies: Vec<(String, u64)>,
+    pub location: LocationInfo,
+    pub stats: StatsInfo,
+    pub guilds: Vec<GuildInfo>,
+    pub skills: Vec<SkillInfo>,
+    pub spells: Vec<SkillInfo>,
+    pub gear: Vec<GearItem>,
+    pub target_hwnd: u32,
+    pub targets: Vec<TargetInfo>,
+}
+
+fn slot_name_and_order(x: i32, y: i32) -> (u8, String) {
+    match (x, y) {
+        (85, 9) => (0, "Head".to_string()),
+        (10, 84) => (1, "Neck".to_string()),
+        (160, 84) => (2, "Cloak".to_string()),
+        (160, 159) => (3, "Armor".to_string()),
+        (10, 159) => (4, "Gloves".to_string()),
+        (10, 384) => (5, "Belt".to_string()),
+        (160, 384) => (6, "Legs".to_string()),
+        (85, 459) => (7, "Boots".to_string()),
+        (10, 309) => (8, "Main Hand".to_string()),
+        (160, 309) => (9, "Off Hand".to_string()),
+        (10, 234) => (10, "Left Ring".to_string()),
+        (160, 234) => (11, "Right Ring".to_string()),
+        _ => (99, format!("Slot ({x}, {y})")),
+    }
+}
+
+fn split_gear_name(raw: &str) -> (String, String, bool) {
+    let trimmed = raw.trim();
+    let (clean, is_artifact) = if let Some(stripped) = trimmed.strip_suffix("[*]") {
+        (stripped.trim(), true)
+    } else {
+        (trimmed, false)
+    };
+    if let Some(pos) = clean.find("] of ") {
+        return (
+            clean[..pos + 1].trim().to_string(),
+            clean[pos + 2..].trim().to_string(),
+            is_artifact,
+        );
+    }
+    // Look for first " of <Word> +<digits>" enchant suffix
+    let bytes = clean.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = clean[search_from..].find(" of ") {
+        let idx = search_from + rel;
+        let after = &clean[idx + 4..];
+        let mut parts = after.split_whitespace();
+        let _word = parts.next();
+        if let Some(tok) = parts.next() {
+            if tok.starts_with('+') && tok[1..].chars().all(|c| c.is_ascii_digit()) && tok.len() > 1 {
+                return (
+                    clean[..idx].trim().to_string(),
+                    clean[idx + 1..].trim().to_string(),
+                    is_artifact,
+                );
+            }
+        }
+        search_from = idx + 4;
+        if search_from >= bytes.len() {
+            break;
+        }
+    }
+    (clean.to_string(), String::new(), is_artifact)
+}
+
+pub fn find_darkswords_pid() -> Option<u32> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if exe.eq_ignore_ascii_case("darkswords.exe") {
+                    found = Some(entry.th32ProcessID);
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+struct FindHwndCtx {
+    target_pid: u32,
+    hwnd: HWND,
+}
+
+unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam as *mut FindHwndCtx);
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) as usize;
+        let name = String::from_utf16_lossy(&cls[..len]);
+        if name == "TMainForm" || ctx.hwnd.is_null() {
+            ctx.hwnd = hwnd;
+            if name == "TMainForm" {
+                return 0; // found exact main form, stop
+            }
+        }
+    }
+    1
+}
+
+/// Send a virtual key directly to DarkSwords' TMainForm window without stealing focus.
+pub fn send_key(pid: u32, vk: usize, scan: isize, ch: Option<usize>) -> bool {
+    let mut ctx = FindHwndCtx {
+        target_pid: pid,
+        hwnd: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_windows_cb), &mut ctx as *mut FindHwndCtx as LPARAM);
+        if ctx.hwnd.is_null() {
+            return false;
+        }
+        let lparam_down: isize = 1 | (scan << 16);
+        let lparam_up: isize = 1 | (scan << 16) | (1 << 30) | (1 << 31);
+        PostMessageW(ctx.hwnd, WM_KEYDOWN, vk, lparam_down);
+        if let Some(c) = ch {
+            PostMessageW(ctx.hwnd, WM_CHAR, c, lparam_down);
+        }
+        PostMessageW(ctx.hwnd, WM_KEYUP, vk, lparam_up);
+        true
+    }
+}
+
+pub fn send_key_g(pid: u32) -> bool {
+    send_key(pid, 0x47, 0x22, Some(b'g' as usize))
+}
+
+pub fn is_process_foreground(pid: u32) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return false;
+        }
+        let mut fg_pid: u32 = 0;
+        GetWindowThreadProcessId(fg, &mut fg_pid);
+        fg_pid == pid
+    }
+}
+
+/// Inject a real Numpad 0 keypress via SendInput (only when DarkSwords is the foreground window).
+/// DarkSwords' TMainForm.FormKeyDown checks GetKeyState(), which ignores PostMessageW.
+pub fn send_key_num0(pid: u32) -> bool {
+    if !is_process_foreground(pid) {
+        return false;
+    }
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0x60,   // VK_NUMPAD0
+                    wScan: 0x52, // Numpad 0 hardware scan code
+                    dwFlags: 0,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0x60,
+                    wScan: 0x52,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) == 2 }
+}
+
+/// Returns true while the given Windows virtual key code is currently held down.
+pub fn is_vk_down(vk: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+/// Send mouse-move + click directly to a target's (x, y) inside TargetPanel's HWND.
+pub fn click_target(hwnd_u32: u32, x: i32, y: i32) -> bool {
+    if hwnd_u32 == 0 {
+        return false;
+    }
+    let hwnd = hwnd_u32 as usize as HWND;
+    let lparam = ((y as u32 & 0xFFFF) << 16 | (x as u32 & 0xFFFF)) as isize;
+    unsafe {
+        PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam);
+        PostMessageW(hwnd, WM_LBUTTONDOWN, 1, lparam);
+        PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
+        PostMessageW(hwnd, WM_LBUTTONDBLCLK, 1, lparam);
+        PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
+    }
+    true
+}
+
+pub struct DarkSwordsReader {
+    pid: u32,
+    handle: HANDLE,
+    globals: HashMap<String, u32>,
+    gear_cache: RefCell<HashMap<(i32, i32), CachedGearMeta>>,
+    gear_image_cache: RefCell<HashMap<i32, Vec<u8>>>,
+}
+
+impl Drop for DarkSwordsReader {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+impl DarkSwordsReader {
+    pub fn attach(pid: u32) -> Result<Self, String> {
+        let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return Err(format!(
+                "Failed to open DarkSwords.exe (PID {pid}). Run as Administrator if needed."
+            ));
+        }
+        let mut reader = Self {
+            pid,
+            handle,
+            globals: HashMap::new(),
+            gear_cache: RefCell::new(HashMap::new()),
+            gear_image_cache: RefCell::new(HashMap::new()),
+        };
+        reader.discover_globals();
+        if !reader.globals.contains_key("TMainForm") {
+            return Err("Attached to DarkSwords.exe, but TMainForm not found yet (game still loading?).".into());
+        }
+        Ok(reader)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Trigger DarkSwords' built-in Map navigator (TMapForm.Edit1 + btnMoveToID) to walk to a location ID.
+    pub fn move_to_location(&self, loc_id: i32) -> bool {
+        if loc_id <= 0 {
+            return false;
+        }
+        let Some(&map_form) = self.globals.get("TMapForm") else {
+            return false;
+        };
+        let edit_ctrl = self.read_u32(map_form + 0x324);
+        let btn_ctrl = self.read_u32(map_form + 0x320);
+        if edit_ctrl == 0 || btn_ctrl == 0 {
+            return false;
+        }
+        let edit_hwnd = self.read_u32(edit_ctrl + 0x180) as usize as HWND;
+        let btn_hwnd = self.read_u32(btn_ctrl + 0x180) as usize as HWND;
+        if edit_hwnd.is_null() || btn_hwnd.is_null() {
+            return false;
+        }
+
+        let wide: Vec<u16> = loc_id
+            .to_string()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let lparam_click: isize = (10 << 16) | 10;
+        const VK_RETURN: usize = 0x0D;
+        const BM_CLICK: u32 = 0x00F5;
+        let lparam_enter_down: isize = 1 | (0x1C << 16);
+        let lparam_enter_up: isize = 1 | (0x1C << 16) | (1 << 30) | (1 << 31);
+        unsafe {
+            // 1. Put location ID into TMapForm.Edit1
+            SendMessageW(edit_hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
+            // 2. Press Enter inside Edit1 (triggers OnKeyDown / OnKeyPress)
+            PostMessageW(edit_hwnd, WM_KEYDOWN, VK_RETURN, lparam_enter_down);
+            PostMessageW(edit_hwnd, WM_CHAR, VK_RETURN, lparam_enter_down);
+            PostMessageW(edit_hwnd, WM_KEYUP, VK_RETURN, lparam_enter_up);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            // 3. Click btnMoveToID via BM_CLICK + synchronous mouse click
+            SendMessageW(btn_hwnd, BM_CLICK, 0, 0);
+            SendMessageW(btn_hwnd, WM_MOUSEMOVE, 0, lparam_click);
+            SendMessageW(btn_hwnd, WM_LBUTTONDOWN, 1, lparam_click);
+            SendMessageW(btn_hwnd, WM_LBUTTONUP, 0, lparam_click);
+        }
+        true
+    }
+
+    fn read_mem(&self, addr: u32, size: usize) -> Vec<u8> {
+        if addr == 0 || size == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; size];
+        let mut read_bytes: usize = 0;
+        let ok = unsafe {
+            ReadProcessMemory(
+                self.handle,
+                addr as usize as *const c_void,
+                buf.as_mut_ptr() as *mut c_void,
+                size,
+                &mut read_bytes,
+            )
+        };
+        if ok != 0 {
+            buf.truncate(read_bytes);
+            buf
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn read_u16(&self, addr: u32) -> u16 {
+        let d = self.read_mem(addr, 2);
+        if d.len() == 2 {
+            u16::from_le_bytes([d[0], d[1]])
+        } else {
+            0
+        }
+    }
+
+    fn read_u32(&self, addr: u32) -> u32 {
+        let d = self.read_mem(addr, 4);
+        if d.len() == 4 {
+            u32::from_le_bytes([d[0], d[1], d[2], d[3]])
+        } else {
+            0
+        }
+    }
+
+    fn read_i32(&self, addr: u32) -> i32 {
+        self.read_u32(addr) as i32
+    }
+
+    fn read_u64(&self, addr: u32) -> u64 {
+        let d = self.read_mem(addr, 8);
+        if d.len() == 8 {
+            u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
+        } else {
+            0
+        }
+    }
+
+    fn read_shortstr(&self, addr: u32, max_len: usize) -> String {
+        let raw = self.read_mem(addr, max_len);
+        if raw.len() < 2 {
+            return String::new();
+        }
+        let slen = (raw[0] as usize).min(raw.len() - 1);
+        String::from_utf8_lossy(&raw[1..1 + slen]).into_owned()
+    }
+
+    fn read_wstr(&self, ptr: u32) -> Option<String> {
+        if !(0x0100_0000..=0x7000_0000).contains(&ptr) {
+            return None;
+        }
+        let blen = self.read_u32(ptr.wrapping_sub(4)) as usize;
+        if blen >= 2 && blen <= 1000 && blen % 2 == 0 {
+            let raw = self.read_mem(ptr, blen);
+            if raw.len() == blen {
+                let u16s: Vec<u16> = raw
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                return Some(String::from_utf16_lossy(&u16s));
+            }
+        }
+        None
+    }
+
+    fn get_delphi_class(&self, obj_ptr: u32) -> Option<String> {
+        if !(0x0100_0000..=0x7000_0000).contains(&obj_ptr) || (obj_ptr % 4 != 0) {
+            return None;
+        }
+        let vmt = self.read_u32(obj_ptr);
+        if !(0x0040_1000..=0x0080_0000).contains(&vmt) || (vmt % 4 != 0) {
+            return None;
+        }
+        let name_ptr = self.read_u32(vmt.wrapping_sub(0x2C));
+        if !(0x0040_1000..=0x0080_0000).contains(&name_ptr) {
+            return None;
+        }
+        let raw = self.read_mem(name_ptr, 64);
+        if raw.len() < 2 {
+            return None;
+        }
+        let slen = raw[0] as usize;
+        if (2..=50).contains(&slen)
+            && slen < raw.len()
+            && raw[1..1 + slen].iter().all(|&b| (32..127).contains(&b))
+        {
+            return String::from_utf8(raw[1..1 + slen].to_vec()).ok();
+        }
+        None
+    }
+
+    fn read_cstr(&self, ptr: u32) -> Option<String> {
+        if !(0x0100_0000..=0x7000_0000).contains(&ptr) {
+            return None;
+        }
+        let raw = self.read_mem(ptr, 48);
+        if raw.is_empty() {
+            return None;
+        }
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        let s = String::from_utf8_lossy(&raw[..end]).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
+    fn read_label_i32(&self, form_ptr: u32, field_off: u32) -> i32 {
+        let lbl = self.read_u32(form_ptr + field_off);
+        if lbl == 0 {
+            return 0;
+        }
+        let Some(txt) = self.read_cstr(self.read_u32(lbl + 0x64)) else {
+            return 0;
+        };
+        let t = txt.trim();
+        if t.is_empty() || t == "-" {
+            return 0;
+        }
+        t.trim_start_matches('+').parse::<i32>().unwrap_or(0)
+    }
+
+    fn read_stats_table(&self) -> Vec<FullStatEntry> {
+        let Some(&sf) = self.globals.get("TStatsForm") else {
+            return Vec::new();
+        };
+        // Exact TStatsForm label offsets: [BASE, GUILD, EQ, MAGIC, PRESENTS, TOTAL]
+        const SPEC: &[(&str, u8, [u32; 6])] = &[
+            ("CON", 0, [0x2FC, 0x300, 0x304, 0x308, 0x4B8, 0x30C]),
+            ("STR", 0, [0x310, 0x314, 0x318, 0x31C, 0x4BC, 0x320]),
+            ("DEX", 0, [0x324, 0x328, 0x32C, 0x330, 0x4C0, 0x334]),
+            ("INT", 0, [0x338, 0x33C, 0x340, 0x344, 0x4C4, 0x348]),
+            ("MIN.DAM", 1, [0x34C, 0x350, 0x354, 0x358, 0x4C8, 0x35C]),
+            ("MAX.DAM", 1, [0x500, 0x504, 0x508, 0x50C, 0x514, 0x510]),
+            ("ABS", 1, [0x360, 0x364, 0x368, 0x36C, 0x4CC, 0x370]),
+            ("CHTH", 2, [0x374, 0x378, 0x37C, 0x380, 0x4D0, 0x384]),
+            ("AC", 2, [0x388, 0x38C, 0x390, 0x394, 0x4D4, 0x398]),
+            ("CHTC", 3, [0x39C, 0x3A0, 0x3A4, 0x3A8, 0x4D8, 0x3AC]),
+            ("MIN.MAG.DAM", 3, [0x3B0, 0x3B4, 0x3B8, 0x3BC, 0x4DC, 0x3C0]),
+            ("MAX.MAG.DAM", 3, [0x51C, 0x520, 0x524, 0x528, 0x530, 0x52C]),
+            ("HP", 4, [0x3C4, 0x3C8, 0x3CC, 0x3D0, 0x4E0, 0x3D4]),
+            ("MP", 4, [0x3D8, 0x3DC, 0x3E0, 0x3E4, 0x4E4, 0x3E8]),
+            ("HP REGEN", 5, [0x3EC, 0x3F0, 0x3F4, 0x3F8, 0x4E8, 0x3FC]),
+            ("MP REGEN", 5, [0x400, 0x404, 0x408, 0x40C, 0x4EC, 0x410]),
+            ("Fire resist", 6, [0x414, 0x418, 0x41C, 0x420, 0x4F0, 0x424]),
+            ("Cold resist", 6, [0x428, 0x42C, 0x430, 0x434, 0x4F4, 0x438]),
+            ("Lightning resist", 6, [0x43C, 0x440, 0x444, 0x448, 0x4F8, 0x44C]),
+        ];
+        let mut out = Vec::with_capacity(SPEC.len());
+        let mut any_nonzero = false;
+        for &(name, group, offs) in SPEC {
+            let base = self.read_label_i32(sf, offs[0]);
+            let guild = self.read_label_i32(sf, offs[1]);
+            let eq = self.read_label_i32(sf, offs[2]);
+            let magic = self.read_label_i32(sf, offs[3]);
+            let presents = self.read_label_i32(sf, offs[4]);
+            let total = self.read_label_i32(sf, offs[5]);
+            if total != 0 || base != 0 {
+                any_nonzero = true;
+            }
+            out.push(FullStatEntry {
+                name,
+                group,
+                row: StatRow {
+                    base,
+                    guild,
+                    eq,
+                    magic,
+                    presents,
+                    total,
+                },
+            });
+        }
+        if any_nonzero { out } else { Vec::new() }
+    }
+
+    fn discover_globals(&mut self) {
+        let targets = [
+            "TMainForm",
+            "TDSMap",
+            "TMapForm",
+            "TInventoryForm",
+            "TCurrencyList",
+            "TGuildTreeForm",
+            "TSkillsForm",
+            "TSpellsForm",
+            "TShopForm",
+            "TItemList",
+            "TStatsForm",
+        ];
+        let mut addr: usize = 0x0040_0000;
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+
+        while addr < 0x0200_0000 {
+            let res = unsafe {
+                VirtualQueryEx(
+                    self.handle,
+                    addr as *const c_void,
+                    &mut mbi,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            if res == 0 {
+                break;
+            }
+            if mbi.State == MEM_COMMIT
+                && mbi.Type == MEM_IMAGE
+                && (mbi.Protect == PAGE_READWRITE || mbi.Protect == PAGE_EXECUTE_READWRITE)
+                && mbi.RegionSize <= 0x10_0000
+            {
+                let base = mbi.BaseAddress as usize as u32;
+                let data = self.read_mem(base, mbi.RegionSize);
+                for chunk in data.chunks_exact(4) {
+                    let ptr = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if let Some(cls) = self.get_delphi_class(ptr) {
+                        if targets.contains(&cls.as_str()) && !self.globals.contains_key(&cls) {
+                            self.globals.insert(cls, ptr);
+                        }
+                    }
+                }
+            }
+            addr = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);
+        }
+    }
+
+    fn read_textbox_skills(&self, form_ptr: u32) -> Vec<SkillInfo> {
+        let mut out = Vec::new();
+        let text_box = self.read_u32(form_ptr + 0x2F8);
+        if text_box == 0 {
+            return out;
+        }
+        let text_list = self.read_u32(text_box + 0x228);
+        if text_list == 0 {
+            return out;
+        }
+        let flist = self.read_u32(text_list + 4);
+        let fcount = self.read_u32(text_list + 8) as usize;
+        if fcount == 0 || fcount > 300 {
+            return out;
+        }
+        let raw = self.read_mem(flist, fcount * 4);
+        for chunk in raw.chunks_exact(4) {
+            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if let Some(line) = self.read_wstr(self.read_u32(p + 0x04)) {
+                let mut parts = line.splitn(2, '\t');
+                let name = parts.next().unwrap_or("").trim().to_string();
+                let level = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .unwrap_or(0);
+                if !name.is_empty() {
+                    out.push(SkillInfo { name, level });
+                }
+            }
+        }
+        out
+    }
+
+    fn split_item_text(raw: &str) -> (String, String) {
+        let mut lines = raw.lines();
+        let name = lines.next().unwrap_or("").trim().to_string();
+        let desc = lines
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" • ");
+        (name, desc)
+    }
+
+    fn read_shop_list(&self, list_ptr: u32, side: &str) -> Vec<ShopItem> {
+        let mut out = Vec::new();
+        if list_ptr == 0 {
+            return out;
+        }
+        let flist = self.read_u32(list_ptr + 4);
+        let fcount = self.read_u32(list_ptr + 8) as usize;
+        if fcount == 0 || fcount > 5000 {
+            return out;
+        }
+        let raw = self.read_mem(flist, fcount * 4);
+        for chunk in raw.chunks_exact(4) {
+            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if p == 0 {
+                continue;
+            }
+            let item_id = self.read_i32(p + 0x04);
+            let level = self.read_i32(p + 0x08);
+            let qty = self.read_i32(p + 0x0C);
+            let price = self.read_u64(p + 0x18);
+            let buy_price = self.read_u64(p + 0x20);
+            let base_item = self.read_u32(p + 0x34);
+            let raw_text = if base_item != 0 {
+                self.read_wstr(self.read_u32(base_item + 0x08))
+            } else {
+                None
+            };
+            let (name, description) = match raw_text {
+                Some(t) => Self::split_item_text(&t),
+                None => (format!("Item #{item_id}"), String::new()),
+            };
+            if !name.is_empty() && (price > 0 || buy_price > 0) {
+                out.push(ShopItem {
+                    item_id,
+                    name,
+                    description,
+                    level,
+                    price,
+                    buy_price,
+                    qty,
+                    side: side.to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn read_shop(&self) -> Option<ShopSnapshot> {
+        let shop_form = *self.globals.get("TShopForm")?;
+        let shop_id = self
+            .read_wstr(self.read_u32(shop_form + 0x39C))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let shop_name = self
+            .read_wstr(self.read_u32(shop_form + 0x3B4))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let mut items = self.read_shop_list(self.read_u32(shop_form + 0x390), "Sell");
+        let alt = self.read_shop_list(self.read_u32(shop_form + 0x394), "Buy");
+        items.extend(alt);
+
+        if items.is_empty() && shop_name.is_empty() {
+            return None;
+        }
+        let final_name = if shop_name.is_empty() {
+            format!("Shop #{shop_id}")
+        } else {
+            shop_name.clone()
+        };
+        let final_id = if shop_id.is_empty() {
+            shop_name
+        } else {
+            shop_id
+        };
+        Some(ShopSnapshot {
+            shop_id: final_id,
+            shop_name: final_name,
+            items,
+        })
+    }
+
+    pub fn read_bag(&self) -> Vec<BagItem> {
+        let Some(&inv_form) = self.globals.get("TInventoryForm") else {
+            return Vec::new();
+        };
+        let inv_panel = self.read_u32(inv_form + 0x2F8);
+        if inv_panel == 0 {
+            return Vec::new();
+        }
+        let plist = self.read_u32(inv_panel + 0x228);
+        if plist == 0 {
+            return Vec::new();
+        }
+        let flist = self.read_u32(plist + 4);
+        let fcount = self.read_u32(plist + 8) as usize;
+        if fcount == 0 || fcount > 1000 {
+            return Vec::new();
+        }
+
+        // Build item_id -> clean name map from TItemList
+        let mut item_names: HashMap<i32, String> = HashMap::new();
+        if let Some(&item_list) = self.globals.get("TItemList") {
+            let il_flist = self.read_u32(item_list + 4);
+            let il_count = self.read_u32(item_list + 8) as usize;
+            if il_count > 0 && il_count < 20000 {
+                let il_raw = self.read_mem(il_flist, il_count * 4);
+                for chunk in il_raw.chunks_exact(4) {
+                    let ip = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if ip == 0 {
+                        continue;
+                    }
+                    let iid = self.read_i32(ip);
+                    if let Some(raw_text) = self.read_wstr(self.read_u32(ip + 0x08)) {
+                        let (name, _) = Self::split_item_text(&raw_text);
+                        if !name.is_empty() {
+                            item_names.insert(iid, name);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut counts: HashMap<i32, usize> = HashMap::new();
+        let raw = self.read_mem(flist, fcount * 4);
+        for chunk in raw.chunks_exact(4) {
+            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if p == 0 {
+                continue;
+            }
+            let iid = self.read_i32(p + 0x34);
+            if iid > 0 {
+                let qty = self.read_i32(p + 0x48).max(1) as usize;
+                *counts.entry(iid).or_insert(0) += qty;
+            }
+        }
+
+        let mut out: Vec<BagItem> = counts
+            .into_iter()
+            .map(|(item_id, count)| {
+                let name = item_names
+                    .get(&item_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Item #{item_id}"));
+                BagItem {
+                    item_id,
+                    name,
+                    count,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    }
+
+    /// Parse built-in "Dropped by: Mob (Region), ..." lines from TItemList.
+    pub fn read_known_drops(&self) -> Vec<KnownDrop> {
+        let mut out = Vec::new();
+        let Some(&item_list) = self.globals.get("TItemList") else {
+            return out;
+        };
+        let il_flist = self.read_u32(item_list + 4);
+        let il_count = self.read_u32(item_list + 8) as usize;
+        if il_count == 0 || il_count >= 20000 {
+            return out;
+        }
+        let il_raw = self.read_mem(il_flist, il_count * 4);
+        for chunk in il_raw.chunks_exact(4) {
+            let ip = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if ip == 0 {
+                continue;
+            }
+            let iid = self.read_i32(ip);
+            let Some(raw_text) = self.read_wstr(self.read_u32(ip + 0x08)) else {
+                continue;
+            };
+            let (item_name, desc) = Self::split_item_text(&raw_text);
+            if item_name.is_empty() || !desc.contains("Dropped by:") {
+                continue;
+            }
+
+            let craft_use = desc
+                .split("Used to craft:")
+                .nth(1)
+                .map(|s| s.split("Dropped by:").next().unwrap_or(s).trim().trim_end_matches(['•', '.', ' ']).to_string())
+                .unwrap_or_default();
+
+            if let Some(after) = desc.split("Dropped by:").nth(1) {
+                let cleaned = after.trim().trim_end_matches('.');
+                // Split entries like "Guard Dog (North, South and East Outposts), Fierce Dog (New Arkijah Town)"
+                // Split on "), " so commas inside parentheses stay intact
+                for part in cleaned.split("),") {
+                    let part = part.trim().trim_end_matches(')').trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    let (mob_name, region_hint) = if let Some(lp) = part.find('(') {
+                        (
+                            part[..lp].trim().to_string(),
+                            part[lp + 1..].trim().to_string(),
+                        )
+                    } else {
+                        (part.to_string(), String::new())
+                    };
+                    if !mob_name.is_empty() {
+                        out.push(KnownDrop {
+                            item_id: iid,
+                            item_name: item_name.clone(),
+                            craft_use: craft_use.clone(),
+                            mob_name,
+                            region_hint,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn parse_item_entry(&self, ip: u32) -> CachedGearMeta {
+        let raw_text = self
+            .read_wstr(self.read_u32(ip + 0x08))
+            .unwrap_or_default();
+        let (clean_first, _) = Self::split_item_text(&raw_text);
+        let (base_name, enchants, is_artifact) = split_gear_name(&clean_first);
+        let item_level = self.read_u16(ip + 0x11) as i32;
+        let max_durability = self.read_u16(ip + 0x22) as i32;
+        let weight = self.read_i32(ip + 0x26).clamp(0, 9999);
+
+        let clamp_stat = |v: i32| if v.abs() < 100_000 { v } else { 0 };
+        let base_min_dam = clamp_stat(self.read_i32(ip + 0x2A));
+        let base_max_dam = clamp_stat(self.read_i32(ip + 0x2E));
+        let base_abs = clamp_stat(self.read_i32(ip + 0x32));
+        let base_ac = clamp_stat(self.read_i32(ip + 0x36));
+        let base_chth = clamp_stat(self.read_i32(ip + 0x3A));
+
+        let con = clamp_stat(self.read_i32(ip + 0x3E));
+        let str_stat = clamp_stat(self.read_i32(ip + 0x42));
+        let dex = clamp_stat(self.read_i32(ip + 0x46));
+        let int_stat = clamp_stat(self.read_i32(ip + 0x4A));
+        let bonus_dam = clamp_stat(self.read_i32(ip + 0x4E));
+        let bonus_abs = clamp_stat(self.read_i32(ip + 0x52));
+        let bonus_chth = clamp_stat(self.read_i32(ip + 0x56));
+        let bonus_ac = clamp_stat(self.read_i32(ip + 0x5A));
+        let chtc = clamp_stat(self.read_i32(ip + 0x5E));
+        let mag_dam = clamp_stat(self.read_i32(ip + 0x62));
+        let hp = clamp_stat(self.read_i32(ip + 0x66));
+        let mp = clamp_stat(self.read_i32(ip + 0x6A));
+        let hp_regen = clamp_stat(self.read_i32(ip + 0x6E));
+        let mp_regen = clamp_stat(self.read_i32(ip + 0x72));
+        let fire_res = clamp_stat(self.read_i32(ip + 0x76));
+        let cold_res = clamp_stat(self.read_i32(ip + 0x7A));
+        let light_res = clamp_stat(self.read_i32(ip + 0x7E));
+        let vampire = clamp_stat(self.read_i32(ip + 0x92));
+        let reflection = clamp_stat(self.read_i32(ip + 0x96));
+        let soaking = clamp_stat(self.read_i32(ip + 0x9A));
+
+        CachedGearMeta {
+            full_name: clean_first,
+            base_name,
+            enchants,
+            is_artifact,
+            item_level,
+            max_durability,
+            weight,
+            stats: GearStats {
+                con,
+                str_stat,
+                dex,
+                int_stat,
+                base_min_dam,
+                base_max_dam,
+                bonus_dam,
+                abs: base_abs + bonus_abs,
+                chth: base_chth + bonus_chth,
+                ac: base_ac + bonus_ac,
+                chtc,
+                mag_dam,
+                hp,
+                mp,
+                hp_regen,
+                mp_regen,
+                fire_res,
+                cold_res,
+                light_res,
+                vampire,
+                reflection,
+                soaking,
+            },
+        }
+    }
+
+    fn populate_missing_gear_meta(&self, missing: &HashSet<(i32, i32)>) {
+        if missing.is_empty() {
+            return;
+        }
+        let Some(&item_list) = self.globals.get("TItemList") else {
+            return;
+        };
+        let il_flist = self.read_u32(item_list + 4);
+        let il_count = self.read_u32(item_list + 8) as usize;
+        if il_count == 0 || il_count >= 25000 {
+            return;
+        }
+        let needed_iids: HashSet<i32> = missing.iter().map(|&(iid, _)| iid).collect();
+        let il_raw = self.read_mem(il_flist, il_count * 4);
+        let mut cache = self.gear_cache.borrow_mut();
+        let mut fallback_by_iid: HashMap<i32, CachedGearMeta> = HashMap::new();
+        let mut found_exact = 0usize;
+
+        for chunk in il_raw.chunks_exact(4) {
+            let ip = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if ip == 0 {
+                continue;
+            }
+            let hdr = self.read_mem(ip, 8);
+            if hdr.len() < 8 {
+                continue;
+            }
+            let iid = i32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+            if !needed_iids.contains(&iid) {
+                continue;
+            }
+            let uid = i32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+            if missing.contains(&(iid, uid)) {
+                let meta = self.parse_item_entry(ip);
+                cache.insert((iid, uid), meta);
+                found_exact += 1;
+                if found_exact >= missing.len() {
+                    break;
+                }
+            } else if !fallback_by_iid.contains_key(&iid) {
+                fallback_by_iid.insert(iid, self.parse_item_entry(ip));
+            }
+        }
+
+        // Fill any unmatched (iid, uid) with a same-iid fallback so we don't re-scan every tick
+        for &(iid, uid) in missing {
+            if !cache.contains_key(&(iid, uid)) {
+                if let Some(fb) = fallback_by_iid.get(&iid) {
+                    cache.insert((iid, uid), fb.clone());
+                }
+            }
+        }
+    }
+
+    /// Read raw JPEG/GIF/PNG bytes directly from a `TdsInventoryItem`'s embedded `TJPEGImage`.
+    /// Chain: `slot + 0x08 -> TJPEGImage + 0x28 -> TJPEGData + 0x08 -> TMemoryStream (+0x04 mem, +0x08 size)`.
+    fn read_slot_image(&self, slot_ptr: u32) -> Option<Vec<u8>> {
+        let jpg = self.read_u32(slot_ptr + 0x08);
+        if jpg < 0x10000 {
+            return None;
+        }
+        let data = self.read_u32(jpg + 0x28);
+        if data < 0x10000 {
+            return None;
+        }
+        let stream = self.read_u32(data + 0x08);
+        if stream < 0x10000 {
+            return None;
+        }
+        let mem = self.read_u32(stream + 0x04);
+        let sz = self.read_u32(stream + 0x08) as usize;
+        if mem < 0x10000 || !(16..=262_144).contains(&sz) {
+            return None;
+        }
+        let bytes = self.read_mem(mem, sz);
+        let valid = bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+            || bytes.starts_with(b"GIF8")
+            || bytes.starts_with(&[0x89, b'P', b'N', b'G']);
+        if valid { Some(bytes) } else { None }
+    }
+
+    /// Return cached raw item image bytes captured directly from DarkSwords.exe memory.
+    pub fn get_cached_item_image(&self, item_id: i32) -> Option<Vec<u8>> {
+        self.gear_image_cache.borrow().get(&item_id).cloned()
+    }
+
+    pub fn read_gear(&self) -> Vec<GearItem> {
+        let mut raw_slots: Vec<(u8, String, i32, i32, i32)> = Vec::new();
+        let Some(&inv_form) = self.globals.get("TInventoryForm") else {
+            return Vec::new();
+        };
+        let eq_panel = self.read_u32(inv_form + 0x3AC);
+        if eq_panel == 0 {
+            return Vec::new();
+        }
+        let eq_list = self.read_u32(eq_panel + 0x228);
+        if eq_list == 0 {
+            return Vec::new();
+        }
+        let flist = self.read_u32(eq_list + 4);
+        let fcount = self.read_u32(eq_list + 8) as usize;
+        if fcount == 0 || fcount > 30 {
+            return Vec::new();
+        }
+        let raw = self.read_mem(flist, fcount * 4);
+        let mut missing: HashSet<(i32, i32)> = HashSet::new();
+        {
+            let cache = self.gear_cache.borrow();
+            for chunk in raw.chunks_exact(4) {
+                let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if p == 0 {
+                    continue;
+                }
+                let x = self.read_i32(p + 0x0C);
+                let y = self.read_i32(p + 0x10);
+                let mut item_id = self.read_i32(p + 0x34);
+                let durability = self.read_i32(p + 0x44);
+                let mut unique_id = 0i32;
+                if let Some(info) = self.read_wstr(self.read_u32(p + 0x2C)) {
+                    let mut parts = info.split_whitespace();
+                    let _cmd = parts.next();
+                    if let Some(s_iid) = parts.next() {
+                        if let Ok(v) = s_iid.parse::<i32>() {
+                            item_id = v;
+                        }
+                    }
+                    if let Some(s_uid) = parts.next() {
+                        if let Ok(v) = s_uid.parse::<i32>() {
+                            unique_id = v;
+                        }
+                    }
+                }
+                let (slot_order, slot) = slot_name_and_order(x, y);
+                if item_id > 0 && !cache.contains_key(&(item_id, unique_id)) {
+                    missing.insert((item_id, unique_id));
+                }
+                if item_id > 0 && !self.gear_image_cache.borrow().contains_key(&item_id) {
+                    if let Some(img_bytes) = self.read_slot_image(p) {
+                        self.gear_image_cache
+                            .borrow_mut()
+                            .insert(item_id, img_bytes);
+                    }
+                }
+                raw_slots.push((slot_order, slot, item_id, unique_id, durability));
+            }
+        }
+
+        if !missing.is_empty() {
+            self.populate_missing_gear_meta(&missing);
+        }
+
+        let cache = self.gear_cache.borrow();
+        let mut gear: Vec<GearItem> = raw_slots
+            .into_iter()
+            .map(|(slot_order, slot, item_id, unique_id, durability)| {
+                if let Some(meta) = cache.get(&(item_id, unique_id)) {
+                    GearItem {
+                        slot_order,
+                        slot,
+                        item_id,
+                        unique_id,
+                        full_name: meta.full_name.clone(),
+                        base_name: meta.base_name.clone(),
+                        enchants: meta.enchants.clone(),
+                        is_artifact: meta.is_artifact,
+                        item_level: meta.item_level,
+                        durability,
+                        max_durability: meta.max_durability,
+                        weight: meta.weight,
+                        stats: meta.stats.clone(),
+                    }
+                } else {
+                    GearItem {
+                        slot_order,
+                        slot,
+                        item_id,
+                        unique_id,
+                        full_name: format!("Item #{item_id}"),
+                        base_name: format!("Item #{item_id}"),
+                        enchants: String::new(),
+                        is_artifact: false,
+                        item_level: 0,
+                        durability,
+                        max_durability: 0,
+                        weight: 0,
+                        stats: GearStats::default(),
+                    }
+                }
+            })
+            .collect();
+        gear.sort_by_key(|g| g.slot_order);
+        gear
+    }
+
+    pub fn snapshot(&self) -> Option<GameSnapshot> {
+        let main_form = *self.globals.get("TMainForm")?;
+        let name = self.read_shortstr(main_form + 0x15D4, 52);
+        if name.is_empty() {
+            return None;
+        }
+
+        let _unk_1607 = self.read_i32(main_form + 0x1607);
+        let experience = self.read_i32(main_form + 0x160B);
+        let hp_total = self.read_i32(main_form + 0x160F);
+        let mp_total = self.read_i32(main_form + 0x1613);
+
+        // Base stats
+        let con_base = self.read_i32(main_form + 0x1617);
+        let str_base = self.read_i32(main_form + 0x161B);
+        let int_base = self.read_i32(main_form + 0x161F);
+        let dex_base = self.read_i32(main_form + 0x1623);
+
+        let level = self.read_i32(main_form + 0x1627);
+
+        // Guild bonuses
+        let con_guild = self.read_i32(main_form + 0x1643);
+        let str_guild = self.read_i32(main_form + 0x1647);
+        let dex_guild = self.read_i32(main_form + 0x164B);
+        let int_guild = self.read_i32(main_form + 0x164F);
+        let dam_guild = self.read_i32(main_form + 0x1653);
+        let chth_guild = self.read_i32(main_form + 0x165B);
+        let ac_guild = self.read_i32(main_form + 0x165F);
+
+        // Magic bonuses
+        let con_magic = self.read_i32(main_form + 0x1717);
+        let str_magic = self.read_i32(main_form + 0x171B);
+        let dex_magic = self.read_i32(main_form + 0x171F);
+        let int_magic = self.read_i32(main_form + 0x1723);
+        let mut gold = self.read_u64(main_form + 0x169F);
+        let mut bank_gold = self.read_u64(main_form + 0x16A7);
+
+        // Currencies
+        let mut currencies = Vec::new();
+        if let Some(&cur_list) = self.globals.get("TCurrencyList") {
+            let flist = self.read_u32(cur_list + 4);
+            let fcount = self.read_u32(cur_list + 8) as usize;
+            if fcount > 0 && fcount < 100 {
+                let raw = self.read_mem(flist, fcount * 4);
+                for chunk in raw.chunks_exact(4) {
+                    let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if let Some(cname) = self.read_wstr(self.read_u32(p + 0x0C)) {
+                        let val = self.read_u64(p + 0x20);
+                        if cname == "Gold" {
+                            gold = val;
+                        } else if cname == "Bank Gold" {
+                            bank_gold = val;
+                        } else if val > 0 && cname != "NOT USED" && cname != "test" {
+                            currencies.push((cname, val));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Location
+        let mut location = LocationInfo::default();
+        if let Some(&ds_map) = self.globals.get("TDSMap") {
+            let cur_loc = self.read_u32(ds_map + 0x18);
+            if cur_loc != 0 {
+                let ds_loc = self.read_u32(cur_loc + 0x04);
+                let ds_reg = self.read_u32(cur_loc + 0x08);
+                if ds_loc != 0 {
+                    location.location_id = self.read_i32(ds_loc + 0x04);
+                    location.location_name =
+                        self.read_wstr(self.read_u32(ds_loc + 0x10)).unwrap_or_default();
+                    location.x = self.read_i32(ds_loc + 0x24);
+                    location.y = self.read_i32(ds_loc + 0x28);
+                }
+                if ds_reg != 0 {
+                    location.region_id = self.read_i32(ds_reg + 0x04);
+                    location.region =
+                        self.read_wstr(self.read_u32(ds_reg + 0x10)).unwrap_or_default();
+                    location.kingdom =
+                        self.read_wstr(self.read_u32(ds_reg + 0x18)).unwrap_or_default();
+                    location.world =
+                        self.read_wstr(self.read_u32(ds_reg + 0x20)).unwrap_or_default();
+                }
+            }
+        }
+
+        // Learned Guilds
+        let mut guilds = Vec::new();
+        if let Some(&guild_form) = self.globals.get("TGuildTreeForm") {
+            let id_list = self.read_u32(guild_form + 0x330);
+            if id_list != 0 {
+                let flist = self.read_u32(id_list + 4);
+                let fcount = self.read_u32(id_list + 8) as usize;
+                if fcount > 0 && fcount < 250 {
+                    let raw = self.read_mem(flist, fcount * 4);
+                    for chunk in raw.chunks_exact(4) {
+                        let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let glvl = self.read_i32(p + 0x4C);
+                        if glvl > 0 && glvl <= 30 {
+                            if let Some(gname) = self.read_wstr(self.read_u32(p + 0x54)) {
+                                guilds.push(GuildInfo {
+                                    name: gname,
+                                    level: glvl,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Learned Skills & Spells
+        let skills = self
+            .globals
+            .get("TSkillsForm")
+            .map(|&p| self.read_textbox_skills(p))
+            .unwrap_or_default();
+        let spells = self
+            .globals
+            .get("TSpellsForm")
+            .map(|&p| self.read_textbox_skills(p))
+            .unwrap_or_default();
+
+        // Equipped Gear
+        let gear = self.read_gear();
+
+        // Targets in current room (TMainForm + 0x5D8 -> TargetPanel)
+        let mut target_hwnd = 0u32;
+        let mut targets = Vec::new();
+        let target_panel = self.read_u32(main_form + 0x5D8);
+        if target_panel != 0 {
+            target_hwnd = self.read_u32(target_panel + 0x180);
+            let tlist = self.read_u32(target_panel + 0x228);
+            if tlist != 0 {
+                let flist = self.read_u32(tlist + 4);
+                let fcount = self.read_u32(tlist + 8) as usize;
+                if fcount > 0 && fcount <= 50 {
+                    let raw = self.read_mem(flist, fcount * 4);
+                    for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+                        let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let x = self.read_i32(p + 0x0C);
+                        let y = self.read_i32(p + 0x10);
+                        let w = self.read_i32(p + 0x14).max(20);
+                        let h = self.read_i32(p + 0x18).max(20);
+                        let entity_id = self.read_i32(p + 0x34);
+                        let is_mob = entity_id < 0;
+                        let level = self.read_i32(p + 0x80).max(0);
+                        let lbl = self
+                            .read_wstr(self.read_u32(p + 0x70))
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                self.read_wstr(self.read_u32(p + 0x2C))
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or_else(|| format!("Target #{}", idx + 1));
+                        targets.push(TargetInfo {
+                            index: idx + 1,
+                            is_mob,
+                            level,
+                            label: lbl,
+                            click_x: x + w / 2,
+                            click_y: y + h / 2,
+                        });
+                    }
+                }
+            }
+        }
+
+        let stats_table = self.read_stats_table();
+        let find_row = |n: &str, fallback: StatRow| -> StatRow {
+            stats_table
+                .iter()
+                .find(|e| e.name == n)
+                .map(|e| e.row.clone())
+                .unwrap_or(fallback)
+        };
+        let con_row = find_row(
+            "CON",
+            StatRow {
+                base: con_base,
+                guild: con_guild,
+                eq: 0,
+                magic: con_magic,
+                presents: 0,
+                total: con_base + con_guild + con_magic,
+            },
+        );
+        let str_row = find_row(
+            "STR",
+            StatRow {
+                base: str_base,
+                guild: str_guild,
+                eq: 0,
+                magic: str_magic,
+                presents: 0,
+                total: str_base + str_guild + str_magic,
+            },
+        );
+        let dex_row = find_row(
+            "DEX",
+            StatRow {
+                base: dex_base,
+                guild: dex_guild,
+                eq: 0,
+                magic: dex_magic,
+                presents: 0,
+                total: dex_base + dex_guild + dex_magic,
+            },
+        );
+        let int_row = find_row(
+            "INT",
+            StatRow {
+                base: int_base,
+                guild: int_guild,
+                eq: 0,
+                magic: int_magic,
+                presents: 0,
+                total: int_base + int_guild + int_magic,
+            },
+        );
+
+        Some(GameSnapshot {
+            name,
+            level,
+            experience,
+            gold,
+            bank_gold,
+            currencies,
+            location,
+            stats: StatsInfo {
+                con: con_row,
+                str_stat: str_row,
+                dex: dex_row,
+                int_stat: int_row,
+                hp_total,
+                mp_total,
+                dam_guild,
+                chth_guild,
+                ac_guild,
+                table: stats_table,
+            },
+            guilds,
+            skills,
+            spells,
+            gear,
+            target_hwnd,
+            targets,
+        })
+    }
+}

@@ -1,0 +1,184 @@
+//! UI state enums shared across tabs.
+
+use std::time::Instant;
+
+use eframe::egui::Color32;
+
+use crate::ui::{icons, theme};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTab {
+    Overview,
+    Gear,
+    Skills,
+    Prices,
+    World,
+}
+
+impl ActiveTab {
+    pub const ALL: [ActiveTab; 5] = [
+        ActiveTab::Overview,
+        ActiveTab::Gear,
+        ActiveTab::Skills,
+        ActiveTab::Prices,
+        ActiveTab::World,
+    ];
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            ActiveTab::Overview => icons::SWORD,
+            ActiveTab::Gear => icons::SHIELD,
+            ActiveTab::Skills => icons::SPARKLE,
+            ActiveTab::Prices => icons::COINS,
+            ActiveTab::World => icons::MAP_TRIFOLD,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ActiveTab::Overview => "Overview",
+            ActiveTab::Gear => "Gear",
+            ActiveTab::Skills => "Skills",
+            ActiveTab::Prices => "Prices",
+            ActiveTab::World => "World",
+        }
+    }
+
+    /// Tabs that need a live game connection to show anything.
+    pub fn needs_game(self) -> bool {
+        matches!(self, ActiveTab::Overview | ActiveTab::Gear | ActiveTab::Skills)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SkillFilter {
+    All,
+    Skills,
+    Spells,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorldSubTab {
+    Mobs,
+    Locations,
+    Drops,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MobSort {
+    Name,
+    Level,
+    Seen,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocSort {
+    Territory,
+    Level,
+    Mobs,
+    Visits,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DropSort {
+    Item,
+    Mob,
+    Region,
+    Count,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PriceSubTab {
+    WebSearch,
+    Search,
+    CurrentShop,
+    BagValue,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WebSort {
+    Item,
+    Sell,
+    BuyOrder,
+    Qty,
+    Shop,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShopSort {
+    Side,
+    Item,
+    Price,
+    Qty,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BagSort {
+    Item,
+    Qty,
+    UnitPrice,
+    TotalValue,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WebFilter {
+    All,
+    HasSell,
+    HasBuy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PriceSort {
+    Name,
+    Lowest,
+    Highest,
+    MostShops,
+}
+
+/// Cross-tab actions requested by the UI, handled once per frame.
+pub enum UiAction {
+    /// Search an item on darkswords.net and switch to Prices › Market.
+    WebSearch(String),
+    /// Travel to an in-game location (falls back to copying `#id`).
+    MoveTo(i32, String),
+    /// Click (select) a target in the current room by index.
+    ClickTarget(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Info,
+    Success,
+    Drop,
+    Travel,
+    Warn,
+}
+
+impl EventKind {
+    pub fn color(self) -> Color32 {
+        match self {
+            EventKind::Info => theme::BLUE,
+            EventKind::Success => theme::GREEN,
+            EventKind::Drop => theme::GOLD,
+            EventKind::Travel => theme::TEAL,
+            EventKind::Warn => theme::AMBER,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            EventKind::Info => icons::INFO,
+            EventKind::Success => icons::CHECK_CIRCLE,
+            EventKind::Drop => icons::STAR,
+            EventKind::Travel => icons::ARROW_RIGHT,
+            EventKind::Warn => icons::WARNING,
+        }
+    }
+}
+
+/// Latest notable event, shown in the status bar.
+pub struct AppEvent {
+    pub kind: EventKind,
+    pub text: String,
+    pub at: Instant,
+}
