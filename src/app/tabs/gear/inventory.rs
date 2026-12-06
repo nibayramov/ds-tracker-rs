@@ -43,7 +43,10 @@ impl TrackerApp {
         let est_sell_value = self.inv_cache.est_sell_value();
         let priced_qty = self.inv_cache.priced_qty();
         let bag_weight = self.inv_cache.bag_weight();
-        let total_weight = bag_weight + equipped_weight;
+        let max_weight = max_carry_weight(snap);
+        let pct = carry_pct(bag_weight, max_weight);
+        let cap_col = capacity_color(pct);
+        let _ = equipped_weight;
 
         let total_count = self.inv_cache.total_count();
         let equip_count = self.inv_cache.equip_count();
@@ -104,6 +107,39 @@ impl TrackerApp {
                 self.start_bag_market_sync();
             }
         }
+
+        // Capacity / Weight bar pinned at the top of the Inventory pane
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} Capacity", icons::BACKPACK))
+                        .size(12.0)
+                        .color(TEXT_DIM),
+                );
+                ui.label(
+                    RichText::new(format!("{pct}%"))
+                        .size(13.5)
+                        .strong()
+                        .color(cap_col),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(small(format!("{bag_weight} / {max_weight}"), TEXT_DIM));
+                });
+            });
+            ui.add_space(4.0);
+            let frac = (bag_weight as f32 / max_weight.max(1) as f32).clamp(0.0, 1.0);
+            let (bar_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 5.0),
+                Sense::hover(),
+            );
+            let p = ui.painter();
+            p.rect_filled(bar_rect, CornerRadius::same(3), BORDER);
+            if frac > 0.0 {
+                let mut fill = bar_rect;
+                fill.max.x = bar_rect.min.x + bar_rect.width() * frac;
+                p.rect_filled(fill, CornerRadius::same(3), cap_col);
+            }
+        });
 
         // Filter bar + Search
         ui.horizontal_wrapped(|ui| {
@@ -316,29 +352,6 @@ impl TrackerApp {
                 }
             }
         });
-
-        // Weight footer bar matching in-game Inventory footer
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} Weight", icons::BACKPACK))
-                        .size(12.0)
-                        .color(TEXT_DIM),
-                );
-                ui.label(
-                    RichText::new(format!("{total_weight}"))
-                        .size(13.5)
-                        .strong()
-                        .color(TEXT),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(small(
-                        format!("Bag {bag_weight}  ·  Gear {equipped_weight}"),
-                        TEXT_DIM,
-                    ));
-                });
-            });
-        });
     }
 
     /// Fullscreen 3rd-column sidebar: Currencies, Market Valuation & Sync, Upgrades & Top Loot.
@@ -351,7 +364,10 @@ impl TrackerApp {
         let est_sell_value = self.inv_cache.est_sell_value();
         let priced_qty = self.inv_cache.priced_qty();
         let bag_weight = self.inv_cache.bag_weight();
-        let total_weight = bag_weight + equipped_weight;
+        let max_weight = max_carry_weight(snap);
+        let pct = carry_pct(bag_weight, max_weight);
+        let cap_col = capacity_color(pct);
+        let _ = equipped_weight;
 
         // 1. Currencies Card (matching in-game Inventory left panel)
         card(ui, |ui| {
@@ -413,9 +429,9 @@ impl TrackerApp {
                 ui.add_space(18.0);
                 stat_tile(
                     ui,
-                    "Carried Weight",
-                    format!("{total_weight}"),
-                    TEXT,
+                    "Capacity",
+                    format!("{pct}% ({bag_weight}/{max_weight})"),
+                    cap_col,
                 );
             });
             if !self.bag_sync_progress.is_empty() {
@@ -533,6 +549,25 @@ impl TrackerApp {
                 }
             });
         }
+    }
+}
+
+fn max_carry_weight(snap: &GameSnapshot) -> i32 {
+    let base_str = (snap.stats.str_stat.base + snap.stats.str_stat.guild).max(0);
+    100 + base_str * 10
+}
+
+fn carry_pct(bag_weight: i32, max_weight: i32) -> i32 {
+    ((bag_weight.max(0) as f32 / max_weight.max(1) as f32) * 100.0).round() as i32
+}
+
+fn capacity_color(pct: i32) -> Color32 {
+    if pct >= 90 {
+        RED
+    } else if pct >= 75 {
+        AMBER
+    } else {
+        GREEN
     }
 }
 

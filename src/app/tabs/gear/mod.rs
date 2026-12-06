@@ -82,7 +82,7 @@ impl TrackerApp {
         // Fixed top header
         page_header(
             ui,
-            "Gear & Inventory",
+            "Inventory",
             &format!(
                 "{} of 12 equipped  •  {} in inventory  •  Build: {} ({})",
                 snap.gear.len(),

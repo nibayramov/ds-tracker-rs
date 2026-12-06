@@ -27,7 +27,7 @@ impl ActiveTab {
     pub fn icon(self) -> &'static str {
         match self {
             ActiveTab::Overview => icons::SWORD,
-            ActiveTab::Gear => icons::SHIELD,
+            ActiveTab::Gear => icons::BACKPACK,
             ActiveTab::Skills => icons::SPARKLE,
             ActiveTab::Prices => icons::COINS,
             ActiveTab::World => icons::MAP_TRIFOLD,
@@ -37,7 +37,7 @@ impl ActiveTab {
     pub fn label(self) -> &'static str {
         match self {
             ActiveTab::Overview => "Overview",
-            ActiveTab::Gear => "Gear",
+            ActiveTab::Gear => "Inventory",
             ActiveTab::Skills => "Skills",
             ActiveTab::Prices => "Prices",
             ActiveTab::World => "World",

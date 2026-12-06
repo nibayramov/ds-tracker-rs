@@ -22,7 +22,16 @@ impl TrackerApp {
                 .as_ref()
                 .filter(|s| !s.targets.is_empty())
                 .map(|s| s.targets.len().to_string()),
-            ActiveTab::Gear => self.snapshot.as_ref().map(|s| s.gear.len().to_string()),
+            ActiveTab::Gear => self.snapshot.as_ref().map(|s| {
+                let bag_w: i32 = self
+                    .inventory_items
+                    .iter()
+                    .map(|i| i.weight.max(0).saturating_mul(i.qty.max(1) as i32))
+                    .sum();
+                let max_w = 100 + (s.stats.str_stat.base + s.stats.str_stat.guild).max(0) * 10;
+                let pct = ((bag_w as f32 / max_w.max(1) as f32) * 100.0).round() as i32;
+                format!("{pct}%")
+            }),
             ActiveTab::Skills => self
                 .snapshot
                 .as_ref()
