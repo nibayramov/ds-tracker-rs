@@ -337,9 +337,15 @@ impl EquipSlot {
 
 /// Infer which equipment slot an inventory item belongs to, or `None` for non-equippable items.
 pub(super) fn infer_equip_slot(item: &InventoryItem) -> Option<EquipSlot> {
+    // Stacked items (qty > 1) are consumables/materials, never equipment.
+    if item.qty > 1 {
+        return None;
+    }
     let has_stats = item.stats.has_any_stats();
     let is_weapon_stats = item.stats.base_min_dam > 0 || item.stats.base_max_dam > 0;
-    if !has_stats && item.max_durability <= 0 {
+    // Items without any combat stats and without an item level (e.g. "Crab Claw" with 45/45 dur)
+    // are mob drops / crafting materials, not equipment.
+    if !has_stats && (item.max_durability <= 0 || item.item_level <= 0) {
         return None;
     }
 
