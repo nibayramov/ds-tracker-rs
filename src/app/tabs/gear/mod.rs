@@ -142,10 +142,14 @@ impl TrackerApp {
                     Vec2::new(center_w, pane_h),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
+                        let inner_w = (center_w - 14.0).max(200.0);
                         egui::ScrollArea::vertical()
                             .id_salt("gear_center_scroll")
+                            .max_width(center_w)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
                                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                 let prev_hover = self.hovered_inv_target;
                                 self.render_inventory_view(
@@ -168,10 +172,14 @@ impl TrackerApp {
                     Vec2::new(right_w, pane_h),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
+                        let inner_w = (right_w - 14.0).max(200.0);
                         egui::ScrollArea::vertical()
                             .id_salt("gear_right_sidebar_scroll")
+                            .max_width(right_w)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
                                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                 self.render_inventory_sidebar(ui, snap, summary.total_weight);
                             });

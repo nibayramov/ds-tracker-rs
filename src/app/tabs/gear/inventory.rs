@@ -173,10 +173,10 @@ impl TrackerApp {
                     }
                 }
             }
-
-            ui.add_space(4.0);
-            search_field(ui, &mut self.inv_search, "Filter inventory...", 190.0);
         });
+
+        let search_w = (ui.available_width() - 4.0).clamp(180.0, 440.0);
+        search_field(ui, &mut self.inv_search, "Filter inventory...", search_w);
 
         let filtered_len = self
             .inv_cache
