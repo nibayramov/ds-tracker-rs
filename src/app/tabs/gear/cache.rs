@@ -6,6 +6,7 @@
 //! On 99%+ of frames this does zero heap allocations and zero item evaluations.
 
 use crate::app::state::{BuildArchetype, InvFilter};
+use crate::prices::PriceDb;
 use crate::reader::{GearItem, InventoryItem};
 use crate::ui::icons;
 
@@ -43,6 +44,11 @@ pub(crate) struct InventoryCache {
     last_filter: Option<InvFilter>,
     last_query: String,
     filtered_indices: Vec<usize>,
+
+    val_key: Option<(u64, u64)>,
+    est_sell_value: u64,
+    priced_qty: usize,
+    has_buy_order: Vec<bool>,
 }
 
 /// Fast FNV-1a fingerprint of equipped canonical slots so any gear swap or stat change
@@ -208,6 +214,45 @@ impl InventoryCache {
     #[inline]
     pub fn upgrade_count(&self) -> usize {
         self.upgrade_count
+    }
+
+    /// Cached O(1)-per-frame inventory market valuation (highest buy order * qty).
+    /// Recomputes only when `inv_gen` or `price_db.revision()` changes.
+    pub fn sync_valuation(&mut self, items: &[InventoryItem], price_db: &PriceDb, inv_gen: u64) {
+        let key = (inv_gen, price_db.revision());
+        if self.val_key == Some(key) {
+            return;
+        }
+        let best_buys = price_db.best_buy_map();
+        let mut total: u64 = 0;
+        let mut priced: usize = 0;
+        self.has_buy_order.clear();
+        self.has_buy_order.reserve(items.len());
+        for item in items {
+            if let Some(&price) = best_buys.get(&item.item_id) {
+                let qty = item.qty.max(1);
+                total = total.saturating_add(price.saturating_mul(qty as u64));
+                priced += qty;
+                self.has_buy_order.push(true);
+            } else {
+                self.has_buy_order.push(false);
+            }
+        }
+        self.est_sell_value = total;
+        self.priced_qty = priced;
+        self.val_key = Some(key);
+    }
+
+    pub fn has_buy_order(&self, idx: usize) -> bool {
+        self.has_buy_order.get(idx).copied().unwrap_or(false)
+    }
+
+    pub fn est_sell_value(&self) -> u64 {
+        self.est_sell_value
+    }
+
+    pub fn priced_qty(&self) -> usize {
+        self.priced_qty
     }
 
     #[inline]

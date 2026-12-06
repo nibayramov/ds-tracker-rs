@@ -30,9 +30,27 @@ pub struct ItemPriceSummary {
     pub listings: Vec<PriceEntry>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ItemMarketQuote {
+    pub price: u64,
+    pub shop_name: String,
+    pub location_id: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ItemMarketInfo {
+    /// Highest buy order (what shops/players pay you when you sell).
+    pub best_buy: Option<ItemMarketQuote>,
+    pub buy_shops: usize,
+    /// Lowest sell listing (what shops/players are selling it for).
+    pub lowest_sell: Option<ItemMarketQuote>,
+    pub sell_shops: usize,
+}
+
 pub struct PriceDb {
     path: PathBuf,
     entries: HashMap<(String, i32, String), PriceEntry>,
+    revision: u64,
 }
 
 fn now_secs() -> u64 {
@@ -85,6 +103,7 @@ impl PriceDb {
         let mut db = Self {
             path,
             entries: HashMap::new(),
+            revision: 0,
         };
 
         if let Ok(content) = fs::read_to_string(&db.path) {
@@ -280,6 +299,7 @@ impl PriceDb {
         changed += before_len.saturating_sub(self.entries.len());
 
         if changed > 0 {
+            self.revision = self.revision.wrapping_add(1);
             self.save();
         }
         changed
@@ -289,6 +309,7 @@ impl PriceDb {
         self.entries.retain(|_, e| {
             !(e.item_id == item_id && e.side.eq_ignore_ascii_case("Buy"))
         });
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn ingest_web_listing(
@@ -323,6 +344,90 @@ impl PriceDb {
                 side: side_n,
             },
         );
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Combined market snapshot for a single item: highest buy order (instant-sell)
+    /// and lowest sell listing (market ask).
+    pub fn market_info_for_item(&self, item_id: i32) -> Option<ItemMarketInfo> {
+        let mut best_buy: Option<&PriceEntry> = None;
+        let mut buy_shops = 0usize;
+        let mut lowest_sell: Option<&PriceEntry> = None;
+        let mut sell_shops = 0usize;
+
+        for e in self.entries.values() {
+            if e.item_id != item_id || e.price == 0 {
+                continue;
+            }
+            if e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt") {
+                buy_shops += 1;
+                let better = match best_buy {
+                    None => true,
+                    Some(prev) => {
+                        e.price > prev.price
+                            || (e.price == prev.price && e.location_id > 0 && prev.location_id <= 0)
+                    }
+                };
+                if better {
+                    best_buy = Some(e);
+                }
+            } else {
+                sell_shops += 1;
+                let better = match lowest_sell {
+                    None => true,
+                    Some(prev) => {
+                        e.price < prev.price
+                            || (e.price == prev.price && e.location_id > 0 && prev.location_id <= 0)
+                    }
+                };
+                if better {
+                    lowest_sell = Some(e);
+                }
+            }
+        }
+
+        if best_buy.is_none() && lowest_sell.is_none() {
+            return None;
+        }
+
+        Some(ItemMarketInfo {
+            best_buy: best_buy.map(|e| ItemMarketQuote {
+                price: e.price,
+                shop_name: e.shop_name.clone(),
+                location_id: e.location_id,
+            }),
+            buy_shops,
+            lowest_sell: lowest_sell.map(|e| ItemMarketQuote {
+                price: e.price,
+                shop_name: e.shop_name.clone(),
+                location_id: e.location_id,
+            }),
+            sell_shops,
+        })
+    }
+
+    /// Map of item_id -> highest buy order price for fast batch inventory valuation.
+    pub fn best_buy_map(&self) -> HashMap<i32, u64> {
+        let mut map: HashMap<i32, u64> = HashMap::new();
+        for e in self.entries.values() {
+            if e.price == 0
+                || !(e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt"))
+            {
+                continue;
+            }
+            map.entry(e.item_id)
+                .and_modify(|p| {
+                    if e.price > *p {
+                        *p = e.price;
+                    }
+                })
+                .or_insert(e.price);
+        }
+        map
     }
 
     /// Best market to sell an item: ONLY highest Buy Order (what shops actually pay you).
@@ -398,6 +503,7 @@ impl PriceDb {
             }
         }
         if filled > 0 {
+            self.revision = self.revision.wrapping_add(1);
             self.save();
         }
         filled
@@ -405,6 +511,7 @@ impl PriceDb {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.revision = self.revision.wrapping_add(1);
         self.save();
     }
 

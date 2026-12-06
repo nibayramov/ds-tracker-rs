@@ -3,6 +3,7 @@
 
 use eframe::egui::{Align, Layout, RichText, Ui};
 
+use crate::prices::ItemMarketInfo;
 use crate::reader::{GearItem, GearStats, InventoryItem};
 use crate::ui::icons;
 use crate::ui::theme::*;
@@ -64,10 +65,26 @@ impl<'a> TooltipItem<'a> {
     }
 }
 
+pub(super) enum TooltipMarket<'a> {
+    Hidden,
+    Data(&'a ItemMarketInfo),
+    NoData,
+}
+
+impl<'a> TooltipMarket<'a> {
+    pub fn from_option(opt: Option<&'a ItemMarketInfo>) -> Self {
+        match opt {
+            Some(m) => Self::Data(m),
+            None => Self::NoData,
+        }
+    }
+}
+
 pub(super) fn render_item_tooltip(
     ui: &mut Ui,
     item: &TooltipItem<'_>,
     verdict: Option<&UpgradeVerdict<'_>>,
+    market: TooltipMarket<'_>,
 ) {
     ui.set_min_width(240.0);
     ui.set_max_width(300.0);
@@ -214,6 +231,75 @@ pub(super) fn render_item_tooltip(
         }
     }
 
+    // Market Value section (for inventory items)
+    match market {
+        TooltipMarket::Hidden => {}
+        TooltipMarket::NoData => {
+            ui.separator();
+            label_nowrap(
+                ui,
+                small("No market data  •  Click to search web", TEXT_FAINT),
+            );
+        }
+        TooltipMarket::Data(m) => {
+            ui.separator();
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if let Some(ref b) = m.best_buy {
+                ui.horizontal(|ui| {
+                    label_nowrap(ui, small("Buyers pay:", TEXT_DIM));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        label_nowrap(ui, mono(gold(b.price), BUY).size(12.0).strong());
+                    });
+                });
+                if item.qty > 1 {
+                    let stack_val = b.price.saturating_mul(item.qty as u64);
+                    ui.horizontal(|ui| {
+                        label_nowrap(ui, small(format!("Stack (×{}):", item.qty), TEXT_DIM));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            label_nowrap(ui, mono(gold(stack_val), GOLD).size(12.0).strong());
+                        });
+                    });
+                }
+                let loc = if b.location_id > 0 {
+                    format!(" (#{})", b.location_id)
+                } else {
+                    String::new()
+                };
+                let extra = if m.buy_shops > 1 {
+                    format!("  •  {} buyers", m.buy_shops)
+                } else {
+                    String::new()
+                };
+                ui.label(small(
+                    format!("Best buyer: {}{}{}", b.shop_name, loc, extra),
+                    TEXT_FAINT,
+                ));
+            }
+            if let Some(ref s) = m.lowest_sell {
+                ui.horizontal(|ui| {
+                    label_nowrap(ui, small("Selling for:", TEXT_DIM));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        label_nowrap(ui, mono(gold(s.price), SELL).size(12.0).strong());
+                    });
+                });
+                let loc = if s.location_id > 0 {
+                    format!(" (#{})", s.location_id)
+                } else {
+                    String::new()
+                };
+                let extra = if m.sell_shops > 1 {
+                    format!("  •  {} shops", m.sell_shops)
+                } else {
+                    String::new()
+                };
+                ui.label(small(
+                    format!("Lowest shop: {}{}{}", s.shop_name, loc, extra),
+                    TEXT_FAINT,
+                ));
+            }
+        }
+    }
+
     // Footer: Weight (left) & Durability (right)
     if item.weight > 0 || item.max_durability > 0 {
         ui.separator();
@@ -245,5 +331,5 @@ pub(super) fn render_item_tooltip(
 pub(super) fn render_gear_tooltip(ui: &mut Ui, item: &GearItem, display_name: &str) {
     let dur_pct = durability_pct(item);
     let view = TooltipItem::from_gear(item, display_name, dur_pct);
-    render_item_tooltip(ui, &view, None);
+    render_item_tooltip(ui, &view, None, TooltipMarket::Hidden);
 }

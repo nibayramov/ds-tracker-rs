@@ -6,7 +6,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Align, Color32, CornerRadius, FontId, Layout, Pos2, RichText, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 
 use crate::app::state::{InvFilter, UiAction};
@@ -19,7 +20,7 @@ use crate::ui::widgets::*;
 use super::build::UpgradeStatus;
 use super::cache::CachedInvItem;
 use super::card::draw_item_sprite_box;
-use super::tooltip::{render_item_tooltip, TooltipItem};
+use super::tooltip::{render_item_tooltip, TooltipItem, TooltipMarket};
 
 /// Exact in-game inventory column count (5 items per row).
 const INV_COLS: usize = 5;
@@ -34,9 +35,50 @@ impl TrackerApp {
         canonical: &[Option<&GearItem>; 12],
         player_level: i32,
     ) {
+        self.inv_cache
+            .sync_valuation(&self.inventory_items, &self.price_db, self.inventory_gen);
+        let est_sell_value = self.inv_cache.est_sell_value();
+        let priced_qty = self.inv_cache.priced_qty();
+
         let total_count = self.inv_cache.total_count();
         let equip_count = self.inv_cache.equip_count();
         let upgrade_count = self.inv_cache.upgrade_count();
+
+        // Inventory market value strip + quick Sync Markets button
+        let mut trigger_bag_sync = false;
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                stat_tile(ui, "Inventory Value", gold(est_sell_value), BUY);
+                ui.add_space(16.0);
+                stat_tile(ui, "With Buy Orders", format!("{priced_qty} items"), TEXT);
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let sync_lbl = if self.bag_sync_running {
+                        format!("Syncing {}/{}…", self.bag_sync_done, self.bag_sync_total)
+                    } else {
+                        format!("{} Sync Markets", icons::ARROWS_CLOCKWISE)
+                    };
+                    if primary_button(ui, &sync_lbl, !self.bag_sync_running)
+                        .on_hover_text(
+                            "Fetch live Buy Orders & prices from darkswords.net for your inventory",
+                        )
+                        .clicked()
+                    {
+                        trigger_bag_sync = true;
+                    }
+                    if self.bag_sync_running {
+                        ui.spinner();
+                    }
+                });
+            });
+            if !self.bag_sync_progress.is_empty() {
+                ui.add_space(4.0);
+                label_trunc(ui, small(&self.bag_sync_progress, TEAL));
+            }
+        });
+        if trigger_bag_sync {
+            self.start_bag_market_sync();
+        }
 
         // Filter bar + Search
         ui.horizontal_wrapped(|ui| {
@@ -149,13 +191,20 @@ impl TrackerApp {
                     for (slot_i, &item_idx) in row_indices[..row_len].iter().enumerate() {
                         let item = &self.inventory_items[item_idx];
                         let cached = self.inv_cache.entry(item_idx);
-                        let resp =
-                            render_inventory_tile(ui, item, cached, row_tex[slot_i], player_level);
+                        let has_buy = self.inv_cache.has_buy_order(item_idx);
+                        let resp = render_inventory_tile(
+                            ui,
+                            item,
+                            cached,
+                            row_tex[slot_i],
+                            player_level,
+                            has_buy,
+                        );
                         if resp.clicked() {
                             self.pending
                                 .push(UiAction::WebSearch(item.base_name.clone()));
                         }
-                        // Lazy tooltip: only build TooltipItem & resolve equipped GearItem when hovered
+                        // Lazy tooltip: only build TooltipItem, verdict & market lookup when hovered
                         resp.on_hover_ui(|ui| {
                             let slot_lbl = cached
                                 .verdict
@@ -167,7 +216,13 @@ impl TrackerApp {
                                 .verdict
                                 .as_ref()
                                 .map(|v| v.with_equipped(canonical));
-                            render_item_tooltip(ui, &tip_item, verdict.as_ref());
+                            let market = self.price_db.market_info_for_item(item.item_id);
+                            render_item_tooltip(
+                                ui,
+                                &tip_item,
+                                verdict.as_ref(),
+                                TooltipMarket::from_option(market.as_ref()),
+                            );
                         });
                     }
                 });
@@ -210,6 +265,7 @@ fn render_inventory_tile(
     cached: &CachedInvItem,
     tex: Option<egui::TextureId>,
     player_level: i32,
+    has_buy_order: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::click());
 
@@ -241,6 +297,11 @@ fn render_inventory_tile(
     draw_item_sprite_box(ui, rect, tex, fallback, border_col, border_w);
 
     let p = ui.painter();
+
+    // Top-left filled vector gold coin for items with an active market buy order
+    if has_buy_order {
+        draw_gold_coin(p, Pos2::new(rect.left() + 11.0, rect.top() + 11.0));
+    }
 
     // Top-right borderless double-chevron up indicator (bright green + crisp drop shadow + optional L/R tag)
     if is_upgrade || is_future {
@@ -311,6 +372,47 @@ fn render_inventory_tile(
     }
 
     resp
+}
+
+/// Draw a crisp filled vector gold coin (outer rim, bright face, inner embossed ring,
+/// specular highlight, and dark drop shadow) for items with active market buy orders.
+fn draw_gold_coin(p: &egui::Painter, center: Pos2) {
+    let r = 6.5;
+    // Soft dark drop shadow
+    p.circle_filled(
+        center + Vec2::new(0.8, 1.0),
+        r + 0.8,
+        Color32::from_black_alpha(200),
+    );
+    // Outer gold rim + dark outline
+    p.circle(
+        center,
+        r,
+        Color32::from_rgb(0xE8, 0xA8, 0x18),
+        Stroke::new(1.0_f32, Color32::from_rgb(0x6B, 0x3D, 0x05)),
+    );
+    // Bright inner gold face
+    p.circle_filled(center, r - 1.6, Color32::from_rgb(0xFD, 0xD8, 0x35));
+    // Subtle inner embossed ring
+    p.circle_stroke(
+        center,
+        r - 1.8,
+        Stroke::new(0.8_f32, Color32::from_rgb(0xB8, 0x74, 0x09)),
+    );
+    // Specular shine highlight (top-left)
+    p.circle_filled(
+        center + Vec2::new(-1.8, -1.8),
+        1.4,
+        Color32::from_rgba_unmultiplied(0xFF, 0xFA, 0xD1, 210),
+    );
+    // Center embossed vertical bar (classic gold coin detail)
+    p.line_segment(
+        [
+            Pos2::new(center.x, center.y - 2.3),
+            Pos2::new(center.x, center.y + 2.3),
+        ],
+        Stroke::new(1.3_f32, Color32::from_rgb(0x9A, 0x5B, 0x06)),
+    );
 }
 
 /// Draw a clean, borderless double-chevron-up (`^^`) with a dark drop shadow for high contrast.
