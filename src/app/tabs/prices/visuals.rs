@@ -146,14 +146,14 @@ pub fn selectable_inspector_row(
         ))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(8, 6));
-    let resp = frame
-        .show(ui, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+        frame.show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui);
-        })
-        .response;
-    resp.interact(Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
+        });
+    })
+    .response
+    .on_hover_cursor(CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

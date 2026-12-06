@@ -595,7 +595,12 @@ impl DarkSwordsReader {
         self.pid
     }
 
-    /// Trigger DarkSwords' built-in Map navigator (TMapForm.Edit1 + btnMoveToID) to walk to a location ID.
+    /// Trigger DarkSwords' built-in Map navigator ("Travel to specified point") without
+    /// requiring game focus or cursor movement.
+    ///
+    /// Sets `TMapForm.Edit1` text via `WM_SETTEXT`, then dispatches `WM_COMMAND` with the
+    /// `FCommand` ID of `[TMapForm + 0x414]` (`TTntMenuItem`) to `TTntPopupList.FWindow`,
+    /// which directly invokes `TTntMenuItem.Click` -> `TMapForm.MoveToLocation(loc_id, True)`.
     pub fn move_to_location(&self, loc_id: i32) -> bool {
         if loc_id <= 0 {
             return false;
@@ -603,14 +608,18 @@ impl DarkSwordsReader {
         let Some(&map_form) = self.globals.get("TMapForm") else {
             return false;
         };
+        let Some(&popup_list) = self.globals.get("TTntPopupList") else {
+            return false;
+        };
         let edit_ctrl = self.read_u32(map_form + 0x324);
-        let btn_ctrl = self.read_u32(map_form + 0x320);
-        if edit_ctrl == 0 || btn_ctrl == 0 {
+        let menu_item = self.read_u32(map_form + 0x414);
+        if edit_ctrl == 0 || menu_item == 0 {
             return false;
         }
         let edit_hwnd = self.read_u32(edit_ctrl + 0x180) as usize as HWND;
-        let btn_hwnd = self.read_u32(btn_ctrl + 0x180) as usize as HWND;
-        if edit_hwnd.is_null() || btn_hwnd.is_null() {
+        let popup_hwnd = self.read_u32(popup_list + 0x10) as usize as HWND;
+        let menu_cmd = self.read_u16(menu_item + 0x50) as usize;
+        if edit_hwnd.is_null() || popup_hwnd.is_null() || menu_cmd == 0 {
             return false;
         }
 
@@ -619,24 +628,13 @@ impl DarkSwordsReader {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        let lparam_click: isize = (10 << 16) | 10;
-        const VK_RETURN: usize = 0x0D;
-        const BM_CLICK: u32 = 0x00F5;
-        let lparam_enter_down: isize = 1 | (0x1C << 16);
-        let lparam_enter_up: isize = 1 | (0x1C << 16) | (1 << 30) | (1 << 31);
+        const WM_COMMAND: u32 = 0x0111;
         unsafe {
             // 1. Put location ID into TMapForm.Edit1
             SendMessageW(edit_hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
-            // 2. Press Enter inside Edit1 (triggers OnKeyDown / OnKeyPress)
-            PostMessageW(edit_hwnd, WM_KEYDOWN, VK_RETURN, lparam_enter_down);
-            PostMessageW(edit_hwnd, WM_CHAR, VK_RETURN, lparam_enter_down);
-            PostMessageW(edit_hwnd, WM_KEYUP, VK_RETURN, lparam_enter_up);
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            // 3. Click btnMoveToID via BM_CLICK + synchronous mouse click
-            SendMessageW(btn_hwnd, BM_CLICK, 0, 0);
-            SendMessageW(btn_hwnd, WM_MOUSEMOVE, 0, lparam_click);
-            SendMessageW(btn_hwnd, WM_LBUTTONDOWN, 1, lparam_click);
-            SendMessageW(btn_hwnd, WM_LBUTTONUP, 0, lparam_click);
+            // 2. Dispatch WM_COMMAND to TTntPopupList.FWindow -> TTntMenuItem.Click -> MoveToLocation
+            //    Works unfocused, requires no mouse/keyboard input, and never beeps.
+            SendMessageW(popup_hwnd, WM_COMMAND, menu_cmd, 0);
         }
         true
     }
@@ -966,6 +964,7 @@ impl DarkSwordsReader {
             "TMainForm",
             "TDSMap",
             "TMapForm",
+            "TTntPopupList",
             "TInventoryForm",
             "TCurrencyList",
             "TGuildTreeForm",
