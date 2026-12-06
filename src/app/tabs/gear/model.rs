@@ -387,21 +387,25 @@ pub(super) fn durability_pct(item: &GearItem) -> f32 {
     }
 }
 
-/// Strip trailing `" [{item_level}]"` from `item.base_name` without allocating.
-pub(super) fn display_name(item: &GearItem) -> &str {
-    let base = item.base_name.as_str();
-    if item.item_level <= 0 {
+/// Strip trailing `" [{item_level}]"` from `base` without allocating.
+pub(super) fn display_name_str(base: &str, item_level: i32) -> &str {
+    if item_level <= 0 {
         return base;
     }
     if let Some(without_close) = base.strip_suffix(']') {
         if let Some(open) = without_close.rfind(" [") {
             let num_str = &without_close[open + 2..];
-            if num_str.parse::<i32>().ok() == Some(item.item_level) {
+            if num_str.parse::<i32>().ok() == Some(item_level) {
                 return &base[..open];
             }
         }
     }
     base
+}
+
+/// Strip trailing `" [{item_level}]"` from `item.base_name` without allocating.
+pub(super) fn display_name(item: &GearItem) -> &str {
+    display_name_str(&item.base_name, item.item_level)
 }
 
 /// Split strings like `"of Vampire +72 of Soaking +14"` into `(name, tier)` slices without allocating Strings.

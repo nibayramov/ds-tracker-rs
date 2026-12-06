@@ -1,8 +1,8 @@
-//! Individual gear slot card, empty slot placeholder, item sprite box, and stat pill widgets.
+//! Individual gear slot card, empty slot placeholder, shared item sprite box, and stat pill widgets.
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, StrokeKind,
-    Ui, Vec2,
+    self, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 
 use crate::app::state::UiAction;
@@ -14,7 +14,7 @@ use crate::ui::widgets::*;
 use super::model::{
     collect_stat_entries, display_name, durability_pct, fallback_icon, slot_color, StatEntry,
 };
-use super::tooltip::render_item_tooltip;
+use super::tooltip::render_gear_tooltip;
 
 const GEAR_CARD_MIN_HEIGHT: f32 = 100.0;
 
@@ -33,14 +33,15 @@ pub(super) fn modifier_pill(ui: &mut Ui, entry: StatEntry) {
     });
 }
 
-/// Exact native 75x75 in-game sprite box with rounded clipping and bevel-cropped UVs.
-fn item_icon_box(
+/// Shared 75x75 rounded sprite box with bevel-cropped UVs (used by both Gear cards and Inventory grid).
+pub(super) fn draw_item_sprite_box(
     ui: &mut Ui,
+    rect: Rect,
     tex: Option<egui::TextureId>,
-    item: &GearItem,
-    color: Color32,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(75.0, 75.0), Sense::hover());
+    fallback: &str,
+    border_color: Color32,
+    border_width: f32,
+) {
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0x10, 0x12, 0x18));
     if let Some(tid) = tex {
@@ -52,22 +53,36 @@ fn item_icon_box(
                 .with_texture(tid, uv),
         );
     } else {
-        let icon = fallback_icon(item.slot_order, &item.slot, &item.base_name);
-        p.rect_filled(rect, CornerRadius::same(8), tint(color, 0.14));
+        p.rect_filled(rect, CornerRadius::same(8), tint(border_color, 0.14));
         p.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            icon,
+            fallback,
             FontId::proportional(28.0),
-            color,
+            border_color,
         );
     }
     p.rect_stroke(
         rect,
         CornerRadius::same(8),
-        Stroke::new(1.0_f32, tint(color, 0.38)),
+        Stroke::new(border_width, border_color),
         StrokeKind::Inside,
     );
+}
+
+fn item_icon_box(
+    ui: &mut Ui,
+    tex: Option<egui::TextureId>,
+    item: &GearItem,
+    color: Color32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(75.0, 75.0), Sense::hover());
+    let fallback = if tex.is_none() {
+        fallback_icon(item.slot_order, &item.slot, &item.base_name)
+    } else {
+        ""
+    };
+    draw_item_sprite_box(ui, rect, tex, fallback, tint(color, 0.38), 1.0);
     resp
 }
 
@@ -86,7 +101,7 @@ pub(super) fn render_gear_card(
         // Native 75x75 in-game sprite on the left; item header & stats on the right
         ui.horizontal_top(|ui| {
             let icon_resp = item_icon_box(ui, tex, item, sc);
-            icon_resp.on_hover_ui(|ui| render_item_tooltip(ui, item, name, dur_pct));
+            icon_resp.on_hover_ui(|ui| render_gear_tooltip(ui, item, name));
 
             let right_w = ui.available_width().max(120.0);
             ui.allocate_ui(Vec2::new(right_w, 75.0), |ui| {
@@ -118,7 +133,7 @@ pub(super) fn render_gear_card(
 
                     ui.horizontal(|ui| {
                         label_trunc(ui, RichText::new(name).size(14.5).strong().color(TEXT))
-                            .on_hover_ui(|ui| render_item_tooltip(ui, item, name, dur_pct));
+                            .on_hover_ui(|ui| render_gear_tooltip(ui, item, name));
 
                         if item.max_durability > 0 {
                             let dc = durability_color(dur_pct);

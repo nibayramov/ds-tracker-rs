@@ -176,6 +176,48 @@ impl EventKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GearSubTab {
+    Equipped,
+    Inventory,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InvFilter {
+    All,
+    Equipment,
+    Upgrades,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BuildArchetype {
+    DexMelee,
+    StrMelee,
+    Mage,
+    Tank,
+    Hybrid,
+}
+
+impl BuildArchetype {
+    pub const ALL: [BuildArchetype; 5] = [
+        BuildArchetype::DexMelee,
+        BuildArchetype::StrMelee,
+        BuildArchetype::Mage,
+        BuildArchetype::Tank,
+        BuildArchetype::Hybrid,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BuildArchetype::DexMelee => "Agile / DEX",
+            BuildArchetype::StrMelee => "Strength / STR",
+            BuildArchetype::Mage => "Mage / INT",
+            BuildArchetype::Tank => "Tank / CON",
+            BuildArchetype::Hybrid => "Balanced",
+        }
+    }
+}
+
 /// Latest notable event, shown in the status bar.
 pub struct AppEvent {
     pub kind: EventKind,

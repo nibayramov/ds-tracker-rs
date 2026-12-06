@@ -2,7 +2,8 @@
 //! Never touches the game process; polling is disabled in demo mode.
 
 use crate::reader::{
-    BagItem, FullStatEntry, GameSnapshot, GearItem, GearStats, GuildInfo, LocationInfo,
+    BagItem, FullStatEntry, GameSnapshot, GearItem, GearStats, GuildInfo, InventoryItem,
+    LocationInfo,
     ShopItem, ShopSnapshot, SkillInfo, StatRow, StatsInfo, TargetInfo,
 };
 use crate::web_market::WebListing;
@@ -149,6 +150,54 @@ pub fn install(app: &mut TrackerApp) {
         BagItem { item_id: 503, name: "Treant Heartwood".into(), count: 2 },
         BagItem { item_id: 504, name: "Healing Potion".into(), count: 9 },
         BagItem { item_id: 505, name: "Boar Tusk".into(), count: 6 },
+    ];
+    app.inventory_items = vec![
+        InventoryItem {
+            grid_x: 0, grid_y: 0, item_id: 601, unique_id: 1, qty: 1,
+            base_name: "Elven Hood of Shadow [280]".into(),
+            enchants: "of Quickness +65 of Vampire +30".into(),
+            is_artifact: true, item_level: 280, durability: 2500, max_durability: 2500, weight: 8,
+            stats: GearStats { dex: 52, bonus_dam: 48, vampire: 6, ..Default::default() },
+        },
+        InventoryItem {
+            grid_x: 1, grid_y: 0, item_id: 602, unique_id: 2, qty: 1,
+            base_name: "Shadowfang Dagger [290]".into(),
+            enchants: "of Gods +70 of Quickness +50".into(),
+            is_artifact: true, item_level: 290, durability: 3000, max_durability: 3000, weight: 6,
+            stats: GearStats { base_min_dam: 72, base_max_dam: 112, bonus_dam: 65, dex: 35, chth: 160, ..Default::default() },
+        },
+        InventoryItem {
+            grid_x: 2, grid_y: 0, item_id: 504, unique_id: 3, qty: 9,
+            base_name: "Healing Potion".into(),
+            ..Default::default()
+        },
+        InventoryItem {
+            grid_x: 3, grid_y: 0, item_id: 501, unique_id: 4, qty: 14,
+            base_name: "Wolf Pelt".into(),
+            ..Default::default()
+        },
+        InventoryItem {
+            grid_x: 4, grid_y: 0, item_id: 502, unique_id: 5, qty: 32,
+            base_name: "Dog Fang".into(),
+            ..Default::default()
+        },
+        InventoryItem {
+            grid_x: 0, grid_y: 1, item_id: 603, unique_id: 6, qty: 1,
+            base_name: "Rusty Iron Boots [120]".into(),
+            item_level: 120, durability: 400, max_durability: 800, weight: 12,
+            stats: GearStats { str_stat: 8, ac: 15, ..Default::default() },
+            ..Default::default()
+        },
+        InventoryItem {
+            grid_x: 1, grid_y: 1, item_id: 503, unique_id: 7, qty: 2,
+            base_name: "Treant Heartwood".into(),
+            ..Default::default()
+        },
+        InventoryItem {
+            grid_x: 2, grid_y: 1, item_id: 505, unique_id: 8, qty: 6,
+            base_name: "Boar Tusk".into(),
+            ..Default::default()
+        },
     ];
     app.current_shop = Some(ShopSnapshot {
         shop_id: "demo".into(),

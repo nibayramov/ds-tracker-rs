@@ -11,8 +11,8 @@ use eframe::egui;
 use super::state::{AppEvent, EventKind, PriceSubTab};
 use super::TrackerApp;
 use crate::reader::{
-    click_target, find_darkswords_pid, is_process_foreground, is_vk_down, send_key_g,
-    send_key_num0, DarkSwordsReader,
+    aggregate_bag_items, click_target, find_darkswords_pid, is_process_foreground, is_vk_down,
+    send_key_g, send_key_num0, DarkSwordsReader,
 };
 use crate::web_market::{self, WebListing};
 
@@ -191,7 +191,8 @@ impl TrackerApp {
                             }
                             self.current_shop = Some(shop);
                         }
-                        let new_bag = r.read_bag();
+                        let new_inv = r.read_inventory();
+                        let new_bag = aggregate_bag_items(&new_inv);
                         let new_counts: HashMap<i32, usize> =
                             new_bag.iter().map(|b| (b.item_id, b.count)).collect();
                         if let Some(ref old_counts) = self.prev_bag_counts {
@@ -233,6 +234,7 @@ impl TrackerApp {
                         self.prev_bag_counts = Some(new_counts);
                         self.prev_gold = snap.gold;
                         self.bag_items = new_bag;
+                        self.inventory_items = new_inv;
                     }
 
                     self.snapshot = Some(snap);

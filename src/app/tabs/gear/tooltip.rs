@@ -1,23 +1,87 @@
-//! DarkSwords-style rich item inspection tooltip shown when hovering the item sprite or title.
+//! DarkSwords-style rich item inspection tooltip shared by Equipped Gear and Inventory,
+//! with optional vs-Equipped upgrade comparison section.
 
 use eframe::egui::{Align, Layout, RichText, Ui};
 
-use crate::reader::GearItem;
+use crate::reader::{GearItem, GearStats, InventoryItem};
 use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-use super::model::{collect_stat_entries, parse_imbues};
+use super::build::{format_delta, stat_deltas, UpgradeStatus, UpgradeVerdict};
+use super::model::{collect_stat_entries, display_name_str, durability_pct, parse_imbues};
 
-pub(super) fn render_item_tooltip(ui: &mut Ui, item: &GearItem, display_name: &str, dur_pct: f32) {
+pub(super) struct TooltipItem<'a> {
+    pub display_name: &'a str,
+    pub slot_label: &'a str,
+    pub enchants: &'a str,
+    pub is_artifact: bool,
+    pub item_level: i32,
+    pub durability: i32,
+    pub max_durability: i32,
+    pub dur_pct: f32,
+    pub weight: i32,
+    pub qty: usize,
+    pub stats: &'a GearStats,
+}
+
+impl<'a> TooltipItem<'a> {
+    pub fn from_gear(item: &'a GearItem, display_name: &'a str, dur_pct: f32) -> Self {
+        Self {
+            display_name,
+            slot_label: &item.slot,
+            enchants: &item.enchants,
+            is_artifact: item.is_artifact,
+            item_level: item.item_level,
+            durability: item.durability,
+            max_durability: item.max_durability,
+            dur_pct,
+            weight: item.weight,
+            qty: 1,
+            stats: &item.stats,
+        }
+    }
+
+    pub fn from_inventory(item: &'a InventoryItem, slot_label: &'a str) -> Self {
+        let dur_pct = if item.max_durability > 0 {
+            (item.durability as f32 / item.max_durability as f32 * 100.0).clamp(0.0, 100.0)
+        } else {
+            100.0
+        };
+        Self {
+            display_name: display_name_str(&item.base_name, item.item_level),
+            slot_label,
+            enchants: &item.enchants,
+            is_artifact: item.is_artifact,
+            item_level: item.item_level,
+            durability: item.durability,
+            max_durability: item.max_durability,
+            dur_pct,
+            weight: item.weight,
+            qty: item.qty,
+            stats: &item.stats,
+        }
+    }
+}
+
+pub(super) fn render_item_tooltip(
+    ui: &mut Ui,
+    item: &TooltipItem<'_>,
+    verdict: Option<&UpgradeVerdict<'_>>,
+) {
     ui.set_min_width(240.0);
-    ui.set_max_width(290.0);
+    ui.set_max_width(300.0);
 
     // Centered header (matching in-game tooltip)
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let title = if item.qty > 1 {
+            format!("{}  ×{}", item.display_name, item.qty)
+        } else {
+            item.display_name.to_string()
+        };
         ui.label(
-            RichText::new(display_name)
+            RichText::new(title)
                 .size(15.0)
                 .strong()
                 .color(if item.is_artifact { GREEN } else { TEXT }),
@@ -30,7 +94,7 @@ pub(super) fn render_item_tooltip(ui: &mut Ui, item: &GearItem, display_name: &s
             if !sub.is_empty() {
                 sub.push(' ');
             }
-            sub.push_str(&item.enchants);
+            sub.push_str(item.enchants);
         }
         if item.is_artifact {
             if !sub.is_empty() {
@@ -41,11 +105,13 @@ pub(super) fn render_item_tooltip(ui: &mut Ui, item: &GearItem, display_name: &s
         if !sub.is_empty() {
             ui.label(small(sub, TEXT_DIM));
         }
-        ui.label(small(&item.slot, TEXT_FAINT));
+        if !item.slot_label.is_empty() {
+            ui.label(small(item.slot_label, TEXT_FAINT));
+        }
     });
 
     // Imbues section with 5-star visual rating + tier value
-    let imbues = parse_imbues(&item.enchants);
+    let imbues = parse_imbues(item.enchants);
     if !imbues.is_empty() {
         ui.separator();
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -67,7 +133,7 @@ pub(super) fn render_item_tooltip(ui: &mut Ui, item: &GearItem, display_name: &s
     }
 
     // Stat rows (left key, right value)
-    let entries = collect_stat_entries(&item.stats);
+    let entries = collect_stat_entries(item.stats);
     if !entries.is_empty() || item.item_level > 0 {
         ui.separator();
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -90,26 +156,94 @@ pub(super) fn render_item_tooltip(ui: &mut Ui, item: &GearItem, display_name: &s
         }
     }
 
-    // Footer: Weight (left) & Durability (right)
-    ui.separator();
-    ui.horizontal(|ui| {
-        label_nowrap(ui, small(format!("Weight: {}", item.weight), TEXT_DIM));
-        if item.max_durability > 0 {
-            let dc = durability_color(dur_pct);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // Build comparison section (for equippable inventory items)
+    if let Some(v) = verdict {
+        ui.separator();
+        ui.spacing_mut().item_spacing.y = 3.0;
+        match v.status {
+            UpgradeStatus::Upgrade => {
                 label_nowrap(
                     ui,
-                    mono(
-                        format!(
-                            "Durability: {}/{}",
-                            format_num(item.durability.max(0) as u64),
-                            format_num(item.max_durability.max(0) as u64)
-                        ),
-                        dc,
-                    )
-                    .size(11.0),
+                    RichText::new(format!(
+                        "{} Upgrade for {} (+{:.1})",
+                        icons::ARROW_FAT_UP,
+                        v.target_slot_name,
+                        v.score_delta
+                    ))
+                    .size(12.5)
+                    .strong()
+                    .color(GREEN),
                 );
-            });
+            }
+            UpgradeStatus::FutureUpgrade { req_level } => {
+                label_nowrap(
+                    ui,
+                    RichText::new(format!(
+                        "{} Future upgrade for {} (Req Lv.{req_level}, +{:.1})",
+                        icons::ARROW_UP,
+                        v.target_slot_name,
+                        v.score_delta
+                    ))
+                    .size(12.0)
+                    .strong()
+                    .color(AMBER),
+                );
+            }
+            UpgradeStatus::NotUpgrade => {
+                label_nowrap(
+                    ui,
+                    RichText::new(format!(
+                        "vs. equipped {} ({:+.1})",
+                        v.target_slot_name, v.score_delta
+                    ))
+                    .size(12.0)
+                    .color(TEXT_DIM),
+                );
+            }
         }
-    });
+        if let Some(eq) = v.equipped {
+            let eq_name = display_name_str(&eq.base_name, eq.item_level);
+            ui.label(small(format!("Comparing to: {eq_name}"), TEXT_FAINT));
+            let deltas = stat_deltas(item.stats, &eq.stats);
+            for (kind, d) in deltas.into_iter().take(6) {
+                let col = if d > 0 { GREEN } else { RED };
+                label_nowrap(ui, mono(format_delta(kind, d), col).size(11.0));
+            }
+        } else {
+            ui.label(small(format!("{} slot is currently empty", v.target_slot_name), GREEN));
+        }
+    }
+
+    // Footer: Weight (left) & Durability (right)
+    if item.weight > 0 || item.max_durability > 0 {
+        ui.separator();
+        ui.horizontal(|ui| {
+            if item.weight > 0 {
+                label_nowrap(ui, small(format!("Weight: {}", item.weight), TEXT_DIM));
+            }
+            if item.max_durability > 0 {
+                let dc = durability_color(item.dur_pct);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    label_nowrap(
+                        ui,
+                        mono(
+                            format!(
+                                "Durability: {}/{}",
+                                format_num(item.durability.max(0) as u64),
+                                format_num(item.max_durability.max(0) as u64)
+                            ),
+                            dc,
+                        )
+                        .size(11.0),
+                    );
+                });
+            }
+        });
+    }
+}
+
+pub(super) fn render_gear_tooltip(ui: &mut Ui, item: &GearItem, display_name: &str) {
+    let dur_pct = durability_pct(item);
+    let view = TooltipItem::from_gear(item, display_name, dur_pct);
+    render_item_tooltip(ui, &view, None);
 }

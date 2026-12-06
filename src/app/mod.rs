@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Margin};
 
 use crate::prices::PriceDb;
-use crate::reader::{click_target, BagItem, DarkSwordsReader, GameSnapshot, ShopSnapshot};
+use crate::reader::{
+    click_target, BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, ShopSnapshot,
+};
 use crate::ui::theme;
 use crate::web_market::{self, WebListing};
 use crate::world_db::WorldDb;
@@ -47,6 +49,11 @@ pub struct TrackerApp {
     price_db: PriceDb,
     current_shop: Option<ShopSnapshot>,
     bag_items: Vec<BagItem>,
+    inventory_items: Vec<InventoryItem>,
+    gear_subtab: GearSubTab,
+    build_override: Option<BuildArchetype>,
+    inv_filter: InvFilter,
+    inv_search: String,
     last_shop_poll: Instant,
     price_subtab: PriceSubTab,
     price_search: String,
@@ -130,6 +137,11 @@ impl TrackerApp {
             price_db: PriceDb::load(),
             current_shop: None,
             bag_items: Vec::new(),
+            inventory_items: Vec::new(),
+            gear_subtab: GearSubTab::Equipped,
+            build_override: None,
+            inv_filter: InvFilter::All,
+            inv_search: String::new(),
             last_shop_poll: Instant::now() - Duration::from_secs(10),
             price_subtab: PriceSubTab::WebSearch,
             price_search: String::new(),

@@ -217,6 +217,47 @@ pub struct BagItem {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct InventoryItem {
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub item_id: i32,
+    pub unique_id: i32,
+    pub qty: usize,
+    pub base_name: String,
+    pub enchants: String,
+    pub is_artifact: bool,
+    pub item_level: i32,
+    pub durability: i32,
+    pub max_durability: i32,
+    pub weight: i32,
+    pub stats: GearStats,
+}
+
+/// Aggregate rich `InventoryItem` slots into deduplicated `BagItem` counts for drop tracking & bag valuation.
+pub fn aggregate_bag_items(inv: &[InventoryItem]) -> Vec<BagItem> {
+    let mut counts: HashMap<i32, (String, usize)> = HashMap::new();
+    for item in inv {
+        if item.item_id <= 0 {
+            continue;
+        }
+        let entry = counts
+            .entry(item.item_id)
+            .or_insert_with(|| (item.base_name.clone(), 0));
+        entry.1 += item.qty.max(1);
+    }
+    let mut out: Vec<BagItem> = counts
+        .into_iter()
+        .map(|(item_id, (name, count))| BagItem {
+            item_id,
+            name,
+            count,
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GameSnapshot {
     pub name: String,
     pub level: i32,
@@ -896,7 +937,9 @@ impl DarkSwordsReader {
         })
     }
 
-    pub fn read_bag(&self) -> Vec<BagItem> {
+    /// Read all inventory slots in exact in-game grid order `(grid_y, grid_x)`,
+    /// with full item stats, enchants, durability, stack count, and embedded sprite bytes.
+    pub fn read_inventory(&self) -> Vec<InventoryItem> {
         let Some(&inv_form) = self.globals.get("TInventoryForm") else {
             return Vec::new();
         };
@@ -914,59 +957,98 @@ impl DarkSwordsReader {
             return Vec::new();
         }
 
-        // Build item_id -> clean name map from TItemList
-        let mut item_names: HashMap<i32, String> = HashMap::new();
-        if let Some(&item_list) = self.globals.get("TItemList") {
-            let il_flist = self.read_u32(item_list + 4);
-            let il_count = self.read_u32(item_list + 8) as usize;
-            if il_count > 0 && il_count < 20000 {
-                let il_raw = self.read_mem(il_flist, il_count * 4);
-                for chunk in il_raw.chunks_exact(4) {
-                    let ip = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    if ip == 0 {
-                        continue;
+        let raw = self.read_mem(flist, fcount * 4);
+        let mut raw_slots: Vec<(i32, i32, i32, i32, i32, usize)> = Vec::with_capacity(fcount);
+        let mut missing: HashSet<(i32, i32)> = HashSet::new();
+        {
+            let cache = self.gear_cache.borrow();
+            for chunk in raw.chunks_exact(4) {
+                let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if p == 0 {
+                    continue;
+                }
+                let x = self.read_i32(p + 0x0C);
+                let y = self.read_i32(p + 0x10);
+                let mut item_id = self.read_i32(p + 0x34);
+                let durability = self.read_i32(p + 0x44);
+                let qty = self.read_i32(p + 0x48).max(1) as usize;
+                let mut unique_id = 0i32;
+                if let Some(info) = self.read_wstr(self.read_u32(p + 0x2C)) {
+                    let mut parts = info.split_whitespace();
+                    let _cmd = parts.next();
+                    if let Some(s_iid) = parts.next() {
+                        if let Ok(v) = s_iid.parse::<i32>() {
+                            item_id = v;
+                        }
                     }
-                    let iid = self.read_i32(ip);
-                    if let Some(raw_text) = self.read_wstr(self.read_u32(ip + 0x08)) {
-                        let (name, _) = Self::split_item_text(&raw_text);
-                        if !name.is_empty() {
-                            item_names.insert(iid, name);
+                    if let Some(s_uid) = parts.next() {
+                        if let Ok(v) = s_uid.parse::<i32>() {
+                            unique_id = v;
                         }
                     }
                 }
+                if item_id <= 0 {
+                    continue;
+                }
+                if !cache.contains_key(&(item_id, unique_id)) {
+                    missing.insert((item_id, unique_id));
+                }
+                if !self.gear_image_cache.borrow().contains_key(&item_id) {
+                    if let Some(img_bytes) = self.read_slot_image(p) {
+                        self.gear_image_cache
+                            .borrow_mut()
+                            .insert(item_id, img_bytes);
+                    }
+                }
+                raw_slots.push((x, y, item_id, unique_id, durability, qty));
             }
         }
 
-        let mut counts: HashMap<i32, usize> = HashMap::new();
-        let raw = self.read_mem(flist, fcount * 4);
-        for chunk in raw.chunks_exact(4) {
-            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            if p == 0 {
-                continue;
-            }
-            let iid = self.read_i32(p + 0x34);
-            if iid > 0 {
-                let qty = self.read_i32(p + 0x48).max(1) as usize;
-                *counts.entry(iid).or_insert(0) += qty;
-            }
+        if !missing.is_empty() {
+            self.populate_missing_gear_meta(&missing);
         }
 
-        let mut out: Vec<BagItem> = counts
+        let cache = self.gear_cache.borrow();
+        let mut inv: Vec<InventoryItem> = raw_slots
             .into_iter()
-            .map(|(item_id, count)| {
-                let name = item_names
-                    .get(&item_id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("Item #{item_id}"));
-                BagItem {
-                    item_id,
-                    name,
-                    count,
+            .map(|(grid_x, grid_y, item_id, unique_id, durability, qty)| {
+                if let Some(meta) = cache.get(&(item_id, unique_id)) {
+                    InventoryItem {
+                        grid_x,
+                        grid_y,
+                        item_id,
+                        unique_id,
+                        qty,
+                        base_name: meta.base_name.clone(),
+                        enchants: meta.enchants.clone(),
+                        is_artifact: meta.is_artifact,
+                        item_level: meta.item_level,
+                        durability,
+                        max_durability: meta.max_durability,
+                        weight: meta.weight,
+                        stats: meta.stats.clone(),
+                    }
+                } else {
+                    InventoryItem {
+                        grid_x,
+                        grid_y,
+                        item_id,
+                        unique_id,
+                        qty,
+                        base_name: format!("Item #{item_id}"),
+                        enchants: String::new(),
+                        is_artifact: false,
+                        item_level: 0,
+                        durability,
+                        max_durability: 0,
+                        weight: 0,
+                        stats: GearStats::default(),
+                    }
                 }
             })
             .collect();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        out
+        inv.sort_by_key(|it| (it.grid_y, it.grid_x));
+        inv
     }
 
     /// Parse built-in "Dropped by: Mob (Region), ..." lines from TItemList.
