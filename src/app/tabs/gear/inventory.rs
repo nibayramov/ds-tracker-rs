@@ -59,7 +59,6 @@ impl TrackerApp {
         // In 2-column or compact mode, show Market Value + Currencies inline above the grid.
         // In 3-column fullscreen mode, these live in the dedicated Right Sidebar.
         if show_inline_summary {
-            let mut trigger_bag_sync = false;
             card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     stat_tile(ui, "Inventory Value", gold(est_sell_value), BUY);
@@ -71,25 +70,6 @@ impl TrackerApp {
                         ui.add_space(14.0);
                         stat_tile(ui, "Bank", gold(snap.bank_gold), TEXT_DIM);
                     }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let sync_lbl = if self.bag_sync_running {
-                            format!("Syncing {}/{}…", self.bag_sync_done, self.bag_sync_total)
-                        } else {
-                            format!("{} Sync Markets", icons::ARROWS_CLOCKWISE)
-                        };
-                        if primary_button(ui, &sync_lbl, !self.bag_sync_running)
-                            .on_hover_text(
-                                "Fetch live Buy Orders & prices from darkswords.net for your inventory",
-                            )
-                            .clicked()
-                        {
-                            trigger_bag_sync = true;
-                        }
-                        if self.bag_sync_running {
-                            ui.spinner();
-                        }
-                    });
                 });
                 if !snap.currencies.is_empty() {
                     ui.add_space(6.0);
@@ -106,9 +86,6 @@ impl TrackerApp {
                     label_trunc(ui, small(&self.bag_sync_progress, TEAL));
                 }
             });
-            if trigger_bag_sync {
-                self.start_bag_market_sync();
-            }
         }
 
         // Capacity / Weight bar pinned at the top of the Inventory pane
