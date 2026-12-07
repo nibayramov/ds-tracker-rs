@@ -27,24 +27,27 @@ pub fn render_hero_telemetry(
 ) {
     card(ui, |ui| {
         let avail = ui.available_width();
-        let show_side_by_side = wide && avail >= 700.0;
+        let show_side_by_side = wide && avail >= 760.0;
         if show_side_by_side {
-            let left_w = (avail * 0.44).clamp(260.0, 440.0);
-            let right_w = (avail - left_w - 28.0).max(260.0);
-            let col_w = ((right_w - 24.0) * 0.5).max(130.0);
+            let div_total = 42.0; // two (10 + 1 + 10) dividers
+            let left_w = ((avail - div_total) * 0.42).clamp(240.0, 420.0).floor();
+            let col_w = ((avail - left_w - div_total) * 0.5).floor().max(130.0);
 
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+
                 // Left: Character identity + live vitals bars
                 ui.allocate_ui_with_layout(
                     Vec2::new(left_w, 0.0),
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.set_width(left_w);
+                        ui.set_max_width(left_w);
                         render_vitals_block(ui, snap, archetype_label, tel);
                     },
                 );
 
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 let (div_r, _) = ui.allocate_exact_size(Vec2::new(1.0, 82.0), Sense::hover());
                 ui.painter().rect_filled(div_r, 0, BORDER);
                 ui.add_space(10.0);
@@ -55,10 +58,12 @@ pub fn render_hero_telemetry(
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.set_width(col_w);
+                        ui.set_max_width(col_w);
                         render_damage_headline(ui, tel);
                     },
                 );
 
+                ui.add_space(10.0);
                 let (d2, _) = ui.allocate_exact_size(Vec2::new(1.0, 74.0), Sense::hover());
                 ui.painter().rect_filled(d2, 0, BORDER);
                 ui.add_space(10.0);
@@ -68,6 +73,7 @@ pub fn render_hero_telemetry(
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.set_width(col_w);
+                        ui.set_max_width(col_w);
                         render_ehp_headline(ui, tel);
                     },
                 );
@@ -194,7 +200,7 @@ fn render_damage_headline(ui: &mut Ui, tel: &StatsTelemetry) {
         } else {
             format!("{}–{} / hit", fmt_f(d.normal_min), fmt_f(d.normal_max))
         };
-        label_nowrap(ui, mono(sub, TEXT_DIM).size(11.0));
+        label_trunc(ui, mono(sub, TEXT_DIM).size(11.0));
     });
 }
 
@@ -217,7 +223,7 @@ fn render_ehp_headline(ui: &mut Ui, tel: &StatsTelemetry) {
             e.evasion_est_pct,
             fmt_f(e.phys_ehp_evasive)
         ));
-        label_nowrap(
+        label_trunc(
             ui,
             mono(
                 format!(
@@ -935,82 +941,102 @@ pub fn render_stat_matrix_panel(
                 }
             };
 
-            egui::Grid::new("stats_tab_matrix_grid")
-                .num_columns(8)
-                .striped(true)
-                .spacing([10.0, 4.0])
-                .min_col_width(30.0)
+            egui::ScrollArea::horizontal()
+                .id_salt("stats_tab_matrix_hscroll")
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    header_text(ui, "Stat");
-                    header_text(ui, "Mix");
-                    for h in ["Base", "Guild", "EQ", "Magic", "Pres"] {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            header_text(ui, h);
-                        });
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        label_nowrap(ui, RichText::new("Total").size(11.5).strong().color(GOLD));
-                    });
-                    ui.end_row();
-
-                    for entry in filtered {
-                        let r = &entry.row;
-                        label_nowrap(
-                            ui,
-                            RichText::new(entry.name)
-                                .size(12.0)
-                                .strong()
-                                .color(theme::stat_color(entry.name)),
-                        );
-
-                        // Stacked source proportion micro-bar (Base / Guild / EQ / Magic / Presents)
-                        paint_source_mix_bar(ui, r);
-
-                        let right_num = |ui: &mut Ui, txt: String, col: Color32| {
+                    egui::Grid::new("stats_tab_matrix_grid")
+                        .num_columns(8)
+                        .striped(true)
+                        .spacing([10.0, 4.0])
+                        .min_col_width(30.0)
+                        .show(ui, |ui| {
+                            header_text(ui, "Stat");
+                            header_text(ui, "Mix");
+                            for h in ["Base", "Guild", "EQ", "Magic", "Pres"] {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    header_text(ui, h);
+                                });
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                label_nowrap(ui, mono(txt, col));
+                                label_nowrap(
+                                    ui,
+                                    RichText::new("Total").size(11.5).strong().color(GOLD),
+                                );
                             });
-                        };
+                            ui.end_row();
 
-                        right_num(ui, fmt_plain(r.base), if r.base != 0 { TEXT } else { TEXT_FAINT });
-                        right_num(ui, fmt_plain(r.guild), if r.guild != 0 { TEXT_DIM } else { TEXT_FAINT });
-                        right_num(ui, fmt_plain(r.eq), if r.eq != 0 { GOLD } else { TEXT_FAINT });
-                        right_num(
-                            ui,
-                            fmt_signed(r.magic),
-                            if r.magic > 0 {
-                                GREEN
-                            } else if r.magic < 0 {
-                                RED
-                            } else {
-                                TEXT_FAINT
-                            },
-                        );
-                        right_num(
-                            ui,
-                            fmt_signed(r.presents),
-                            if r.presents > 0 {
-                                TEAL
-                            } else if r.presents < 0 {
-                                RED
-                            } else {
-                                TEXT_FAINT
-                            },
-                        );
+                            for entry in filtered {
+                                let r = &entry.row;
+                                label_nowrap(
+                                    ui,
+                                    RichText::new(entry.name)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme::stat_color(entry.name)),
+                                );
 
-                        let total = r.computed_total();
-                        let t_col = if r.magic > 0 || r.presents > 0 {
-                            GREEN
-                        } else if r.magic < 0 || r.presents < 0 {
-                            RED
-                        } else {
-                            TEXT
-                        };
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            label_nowrap(ui, mono(total.to_string(), t_col).strong());
+                                // Stacked source proportion micro-bar (Base / Guild / EQ / Magic / Presents)
+                                paint_source_mix_bar(ui, r);
+
+                                let right_num = |ui: &mut Ui, txt: String, col: Color32| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        label_nowrap(ui, mono(txt, col));
+                                    });
+                                };
+
+                                right_num(
+                                    ui,
+                                    fmt_plain(r.base),
+                                    if r.base != 0 { TEXT } else { TEXT_FAINT },
+                                );
+                                right_num(
+                                    ui,
+                                    fmt_plain(r.guild),
+                                    if r.guild != 0 { TEXT_DIM } else { TEXT_FAINT },
+                                );
+                                right_num(
+                                    ui,
+                                    fmt_plain(r.eq),
+                                    if r.eq != 0 { GOLD } else { TEXT_FAINT },
+                                );
+                                right_num(
+                                    ui,
+                                    fmt_signed(r.magic),
+                                    if r.magic > 0 {
+                                        GREEN
+                                    } else if r.magic < 0 {
+                                        RED
+                                    } else {
+                                        TEXT_FAINT
+                                    },
+                                );
+                                right_num(
+                                    ui,
+                                    fmt_signed(r.presents),
+                                    if r.presents > 0 {
+                                        TEAL
+                                    } else if r.presents < 0 {
+                                        RED
+                                    } else {
+                                        TEXT_FAINT
+                                    },
+                                );
+
+                                let total = r.computed_total();
+                                let t_col = if r.magic > 0 || r.presents > 0 {
+                                    GREEN
+                                } else if r.magic < 0 || r.presents < 0 {
+                                    RED
+                                } else {
+                                    TEXT
+                                };
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    label_nowrap(ui, mono(total.to_string(), t_col).strong());
+                                });
+                                ui.end_row();
+                            }
                         });
-                        ui.end_row();
-                    }
                 });
 
             // Legend for stacked micro-bar
@@ -1125,20 +1151,32 @@ fn ehp_type_row(
     detail: String,
     color: Color32,
 ) {
+    let bar_w = if ui.available_width() < 360.0 { 44.0 } else { 72.0 };
     ui.horizontal(|ui| {
         label_nowrap(ui, RichText::new(label).size(12.0).color(color).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             label_nowrap(ui, mono(fmt_f(ehp_val), TEXT).strong());
             label_nowrap(ui, small(detail, TEXT_DIM));
-            progress(ui, (ehp_val / max_ehp).clamp(0.04, 1.0), color, 72.0, 6.0);
+            progress(ui, (ehp_val / max_ehp).clamp(0.04, 1.0), color, bar_w, 6.0);
         });
     });
 }
 
 fn legend_dot(ui: &mut Ui, color: Color32, text: String) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        dot(ui, color);
-        label_nowrap(ui, small(text, TEXT_DIM));
-    });
+    // Allocate as a single atomic widget so `ui.horizontal_wrapped` wraps cleanly
+    // instead of overflowing a nested `ui.horizontal` past the card width.
+    let font_id = egui::FontId::proportional(SIZE_SMALL);
+    let galley = ui.painter().layout_no_wrap(text, font_id, TEXT_DIM);
+    let dot_d = 7.0;
+    let gap = 4.0;
+    let size = Vec2::new(dot_d + gap + galley.size().x, galley.size().y.max(dot_d));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    let center = egui::pos2(rect.left() + dot_d * 0.5, rect.center().y);
+    p.circle_filled(center, dot_d * 0.5, color);
+    let text_pos = egui::pos2(
+        rect.left() + dot_d + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    p.galley(text_pos, galley, TEXT_DIM);
 }

@@ -95,12 +95,12 @@ impl TrackerApp {
                 // 3. Interactive Scenario / What-If Bar
                 panels::render_scenario_bar(ui, snap, &tel, &mut self.stats_ui.scenario);
 
-                // 3. Asymmetric 2-column workspace on wide screens (>= 860px)
+                // 3. Asymmetric 2-column workspace on wide screens (>= 960px)
                 let avail = ui.available_width();
-                if wide && avail >= 840.0 {
+                if wide && avail >= 960.0 {
                     let gap = 12.0;
-                    let left_w = ((avail - gap) * 0.58).floor();
-                    let right_w = (avail - gap - left_w).max(260.0);
+                    let left_w = ((avail - gap) * 0.58).floor().max(520.0);
+                    let right_w = (avail - gap - left_w).max(280.0);
 
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
@@ -109,6 +109,8 @@ impl TrackerApp {
                             Vec2::new(left_w, 0.0),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
+                                ui.set_width(left_w);
+                                ui.set_max_width(left_w);
                                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                 panels::render_damage_panel(ui, &tel);
                                 panels::render_ehp_panel(ui, &tel);
@@ -125,6 +127,8 @@ impl TrackerApp {
                             Vec2::new(right_w, 0.0),
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
+                                ui.set_width(right_w);
+                                ui.set_max_width(right_w);
                                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                 panels::render_buffs_and_potions_panel(ui, &tel);
                                 panels::render_superpowers_panel(ui, &tel);
