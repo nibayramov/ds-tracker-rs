@@ -46,16 +46,28 @@ fn loot_matches_bag_name(loot: &PendingChatLoot, bag_name: &str) -> bool {
     false
 }
 
-/// Normalize a `TargetInfo::label` (strip aggro/flags and trailing `[level]` tag) for exact mob matching.
+/// Normalize a `TargetInfo::label` (strip aggro/flags, trailing `[level]` tags,
+/// and trailing `(...)` modifier tags like `(Magic Adept)`) for exact mob matching.
 fn normalize_target_mob_name(label: &str) -> String {
     let stripped = crate::world_db::strip_mob_flags(label);
-    let s = stripped.trim();
-    if let Some(open) = s.rfind('[') {
-        if s.ends_with(']') {
-            let inner = &s[open + 1..s.len() - 1];
-            if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) {
-                return s[..open].trim().to_string();
+    let mut s = stripped.trim();
+    loop {
+        let before = s;
+        if let Some(open) = s.rfind('[') {
+            if s.ends_with(']') {
+                let inner = &s[open + 1..s.len() - 1];
+                if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) {
+                    s = s[..open].trim();
+                }
             }
+        }
+        if let Some(open) = s.rfind('(') {
+            if s.ends_with(')') {
+                s = s[..open].trim();
+            }
+        }
+        if s == before {
+            break;
         }
     }
     s.to_string()
@@ -234,7 +246,22 @@ impl TrackerApp {
                     let moved = snap.location.location_id != 0
                         && snap.location.location_id != self.last_loc_id;
 
-                    if self.auto_collect && !snap.ground_items.is_empty() {
+                    let active_dest = snap
+                        .active_path
+                        .last()
+                        .copied()
+                        .filter(|&d| d > 0 && d != snap.location.location_id);
+                    if self.resume_move_dest == Some(snap.location.location_id) {
+                        self.resume_move_dest = None;
+                    }
+
+                    let busy_collecting = self.auto_collect && !snap.ground_items.is_empty();
+                    if busy_collecting {
+                        if r.stop_moving() {
+                            if let Some(dest) = active_dest {
+                                self.resume_move_dest = Some(dest);
+                            }
+                        }
                         let timer_due = self.last_collect.elapsed()
                             >= Duration::from_millis(self.auto_collect_ms);
                         if moved || timer_due {
@@ -262,6 +289,7 @@ impl TrackerApp {
                         .map(|_| self.selected_target)
                         .or_else(|| snap.targets.iter().position(|t| t.is_mob));
 
+                    let mut busy_fighting = false;
                     if self.auto_num0 && !snap.dblclick_attack_blocked {
                         let mission_mob_idx = find_tracked_mission_mob_idx(
                             &snap.targets,
@@ -269,6 +297,12 @@ impl TrackerApp {
                             self.selected_target,
                         );
                         if let Some(idx) = mission_mob_idx {
+                            busy_fighting = true;
+                            if r.stop_moving() {
+                                if let Some(dest) = active_dest {
+                                    self.resume_move_dest = Some(dest);
+                                }
+                            }
                             let entity_id = snap.targets[idx].entity_id;
                             let timer_due = self.last_num0.elapsed()
                                 >= Duration::from_millis(self.auto_num0_ms);
@@ -279,7 +313,6 @@ impl TrackerApp {
                                 timer_due,
                             ) {
                                 self.selected_target = idx;
-                                r.stop_moving();
                                 if r.signal_target(idx) {
                                     self.num0_count += 1;
                                     self.last_num0 = Instant::now();
@@ -288,6 +321,16 @@ impl TrackerApp {
                             }
                         } else {
                             self.last_auto_attack_entity_id = 0;
+                        }
+                    }
+
+                    if !busy_collecting && !busy_fighting {
+                        if let Some(dest) = self.resume_move_dest {
+                            if self.last_resume_attempt.elapsed() >= Duration::from_millis(800) {
+                                self.last_resume_attempt = Instant::now();
+                                self.resume_move_dest = None;
+                                r.move_to_location(dest);
+                            }
                         }
                     }
 
@@ -767,6 +810,7 @@ impl TrackerApp {
         if loc_id <= 0 {
             return;
         }
+        self.resume_move_dest = None;
         ctx.copy_text(format!("#{loc_id}"));
         let moved = self
             .reader
@@ -1236,6 +1280,15 @@ mod branch_tests {
         // When no tracked mission mob is in the room, returns None
         let other_targets = vec![targets[0].clone(), targets[2].clone()];
         assert_eq!(find_tracked_mission_mob_idx(&other_targets, &quests, 0), None);
+        // Trailing modifier suffix like "(Magic Adept)" must still match
+        assert_eq!(
+            normalize_target_mob_name("Temptress (Magic Adept)"),
+            "Temptress"
+        );
+        assert_eq!(
+            normalize_target_mob_name("Temptress (Magic Adept) [280]"),
+            "Temptress"
+        );
     }
 
     #[test]

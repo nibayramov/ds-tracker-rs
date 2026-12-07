@@ -49,6 +49,8 @@ pub struct TrackerApp {
     last_num0: Instant,
     num0_count: u64,
     last_auto_attack_entity_id: i32,
+    resume_move_dest: Option<i32>,
+    last_resume_attempt: Instant,
     numpad_enabled: bool,
     selected_target: usize,   // 0-based index
     num_was_down: [bool; 10], // Num 0..Num 9
@@ -190,6 +192,8 @@ impl TrackerApp {
             last_num0: Instant::now() - Duration::from_secs(10),
             num0_count: 0,
             last_auto_attack_entity_id: 0,
+            resume_move_dest: None,
+            last_resume_attempt: Instant::now() - Duration::from_secs(10),
             numpad_enabled: true,
             selected_target: 0,
             num_was_down: [false; 10],
