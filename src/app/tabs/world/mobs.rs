@@ -712,11 +712,22 @@ impl TrackerApp {
                                     Vec2::new(map_w, 168.0),
                                     Sense::hover(),
                                 );
+                                let spawn_z = mob
+                                    .sights
+                                    .iter()
+                                    .find_map(|s| {
+                                        primary_terr
+                                            .tiles
+                                            .iter()
+                                            .find(|t| t.location_id == s.location_id)
+                                            .map(|t| t.z)
+                                    });
                                 if let Some((tid, tname)) = draw_territory_map(
                                     ui,
                                     mr,
                                     primary_terr,
                                     live.current_loc_id,
+                                    spawn_z,
                                     Some(&mob.name),
                                     true,
                                 ) {

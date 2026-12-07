@@ -5,7 +5,7 @@
 //!
 //! Only rebuilds when `(world_db.generation, bestiary_db.generation, price_db.total_listings())` changes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::bestiary::{mob_variant_key, normalize_mob_key, BestiaryDb, MobTemperament};
 use crate::prices::PriceDb;
@@ -111,6 +111,7 @@ pub struct UnifiedTerritory {
     pub name: String,
     pub kingdom: String,
     pub tiles: Vec<TrackedLocation>,
+    pub levels: Vec<i32>,
     pub total_visits: u32,
     pub min_level: i32,
     pub max_level: i32,
@@ -122,6 +123,34 @@ pub struct UnifiedTerritory {
     pub max_x: i32,
     pub min_y: i32,
     pub max_y: i32,
+}
+
+impl UnifiedTerritory {
+    /// Best default floor/level to display: the player's current floor if they are inside
+    /// this territory, otherwise ground floor (`0`) if present, otherwise the lowest floor.
+    pub fn default_level(&self, current_loc_id: i32) -> i32 {
+        if current_loc_id > 0 {
+            if let Some(t) = self.tiles.iter().find(|t| t.location_id == current_loc_id) {
+                return t.z;
+            }
+        }
+        if self.levels.contains(&0) {
+            0
+        } else {
+            self.levels.first().copied().unwrap_or(0)
+        }
+    }
+
+    /// Return the floor (`z`) of the player's current tile if it belongs to this territory.
+    pub fn player_level(&self, current_loc_id: i32) -> Option<i32> {
+        if current_loc_id <= 0 {
+            return None;
+        }
+        self.tiles
+            .iter()
+            .find(|t| t.location_id == current_loc_id)
+            .map(|t| t.z)
+    }
 }
 
 pub struct WorldIndexCache {
@@ -502,6 +531,7 @@ impl WorldIndexCache {
                 name: rname,
                 kingdom: String::new(),
                 tiles: Vec::new(),
+                levels: Vec::new(),
                 total_visits: 0,
                 min_level: 0,
                 max_level: 0,
@@ -539,6 +569,7 @@ impl WorldIndexCache {
                     name: rname.clone(),
                     kingdom: String::new(),
                     tiles: Vec::new(),
+                    levels: Vec::new(),
                     total_visits: 0,
                     min_level: 0,
                     max_level: 0,
@@ -606,6 +637,9 @@ impl WorldIndexCache {
                 grp.max_x = 0;
                 grp.min_y = 0;
                 grp.max_y = 0;
+            } else {
+                let z_set: BTreeSet<i32> = grp.tiles.iter().map(|t| t.z).collect();
+                grp.levels = z_set.into_iter().collect();
             }
             grp.tiles.sort_by(|a, b| {
                 b.visits

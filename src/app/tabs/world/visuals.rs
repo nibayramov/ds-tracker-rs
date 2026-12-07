@@ -321,13 +321,83 @@ pub fn draw_drop_sprite(
     }
 }
 
+/// Compact floor/level selector bar for multi-level territories (e.g. dungeons, towers, castles).
+/// Returns `Some(new_z)` when the user selects a level.
+pub fn draw_territory_level_bar(
+    ui: &mut Ui,
+    levels: &[i32],
+    selected_z: i32,
+    player_z: Option<i32>,
+) -> Option<i32> {
+    if levels.len() <= 1 {
+        return None;
+    }
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        label_nowrap(ui, small("Level", TEXT_FAINT));
+        for &z in levels {
+            let is_sel = z == selected_z;
+            let is_player = player_z == Some(z);
+            let accent = if is_sel {
+                GOLD
+            } else if is_player {
+                TEAL
+            } else {
+                TEXT_DIM
+            };
+            let fill = if is_sel {
+                SURFACE_SEL
+            } else if is_player {
+                tint(TEAL, 0.14)
+            } else {
+                SURFACE_HI
+            };
+            let stroke_col = if is_sel {
+                mix(BORDER, GOLD, 0.65)
+            } else if is_player {
+                tint(TEAL, 0.55)
+            } else {
+                BORDER
+            };
+            let label = format!("L{z}");
+            let rt = RichText::new(label).size(11.0).color(accent);
+            let rt = if is_sel || is_player { rt.strong() } else { rt };
+            let btn = egui::Button::new(rt)
+                .fill(fill)
+                .stroke(Stroke::new(1.0_f32, stroke_col))
+                .corner_radius(CornerRadius::same(5))
+                .min_size(Vec2::new(28.0, 20.0));
+            let tip = if is_player {
+                format!("Level {z} (your current floor)")
+            } else {
+                format!("Switch map to level {z}")
+            };
+            let resp = ui
+                .add(btn)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            if is_player {
+                let dpos = Pos2::new(resp.rect.right() - 4.5, resp.rect.top() + 4.5);
+                ui.painter().circle_filled(dpos, 2.4, TEAL);
+            }
+            if resp.clicked() && !is_sel {
+                picked = Some(z);
+            }
+        }
+    });
+    picked
+}
+
 /// Interactive `(x, y)` Territory Coordinate Map painted directly from `TrackedLocation` coordinates.
-/// Returns `Some((location_id, location_name))` when a tile is clicked in interactive mode.
+/// When `selected_z` is `Some(z)` and the territory has multiple floors, only tiles on floor `z`
+/// are displayed. Returns `Some((location_id, location_name))` when a tile is clicked in interactive mode.
 pub fn draw_territory_map(
     ui: &mut Ui,
     rect: Rect,
     territory: &UnifiedTerritory,
     current_loc_id: i32,
+    selected_z: Option<i32>,
     highlight_mob_name: Option<&str>,
     interactive: bool,
 ) -> Option<(i32, String)> {
@@ -336,7 +406,19 @@ pub fn draw_territory_map(
     p.rect_filled(rect, cr, Color32::from_rgb(0x0B, 0x0D, 0x13));
     p.rect_stroke(rect, cr, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
 
-    if territory.tiles.is_empty() {
+    let multi_level = territory.levels.len() > 1;
+    let active_z = if multi_level {
+        selected_z.or_else(|| Some(territory.default_level(current_loc_id)))
+    } else {
+        None
+    };
+
+    let visible_tiles: Vec<&TrackedLocation> = match active_z {
+        Some(z) => territory.tiles.iter().filter(|t| t.z == z).collect(),
+        None => territory.tiles.iter().collect(),
+    };
+
+    if visible_tiles.is_empty() {
         if interactive {
             p.text(
                 rect.center(),
@@ -357,10 +439,18 @@ pub fn draw_territory_map(
         return None;
     }
 
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+    for t in &visible_tiles {
+        min_x = min_x.min(t.x);
+        max_x = max_x.max(t.x);
+        min_y = min_y.min(t.y);
+        max_y = max_y.max(t.y);
+    }
+
     let pad = if interactive { 16.0 } else { 6.0 };
     let inner = rect.shrink(pad);
-    let span_x = (territory.max_x - territory.min_x).max(0) as f32;
-    let span_y = (territory.max_y - territory.min_y).max(0) as f32;
+    let span_x = (max_x - min_x).max(0) as f32;
+    let span_y = (max_y - min_y).max(0) as f32;
 
     // Uniform 1:1 square scale centered inside `inner` so the map never squishes or stretches
     let cell = if span_x == 0.0 && span_y == 0.0 {
@@ -377,8 +467,8 @@ pub fn draw_territory_map(
 
     let to_screen = |x: i32, y: i32| -> Pos2 {
         Pos2::new(
-            origin_x + (x - territory.min_x) as f32 * cell,
-            origin_y + (y - territory.min_y) as f32 * cell,
+            origin_x + (x - min_x) as f32 * cell,
+            origin_y + (y - min_y) as f32 * cell,
         )
     };
 
@@ -395,9 +485,9 @@ pub fn draw_territory_map(
 
     // Detect native orthogonal grid step (1 for towns/dungeons, 2 for road zones)
     let mut step = 2i32;
-    'detect: for i in 0..territory.tiles.len() {
-        let a = &territory.tiles[i];
-        for b in territory.tiles.iter().skip(i + 1) {
+    'detect: for i in 0..visible_tiles.len() {
+        let a = visible_tiles[i];
+        for &b in visible_tiles.iter().skip(i + 1) {
             let dx = (a.x - b.x).abs();
             let dy = (a.y - b.y).abs();
             if (dx == 1 && dy == 0) || (dy == 1 && dx == 0) {
@@ -408,12 +498,12 @@ pub fn draw_territory_map(
     }
 
     // Draw clean orthogonal N/S/E/W corridor lines only (zero diagonal spiderwebs)
-    if territory.tiles.len() <= 300 {
+    if visible_tiles.len() <= 300 {
         let link_col = Color32::from_rgba_unmultiplied(0x3E, 0x47, 0x5E, if interactive { 170 } else { 110 });
-        for i in 0..territory.tiles.len() {
-            let a = &territory.tiles[i];
+        for i in 0..visible_tiles.len() {
+            let a = visible_tiles[i];
             let pa = to_screen(a.x, a.y);
-            for b in territory.tiles.iter().skip(i + 1) {
+            for &b in visible_tiles.iter().skip(i + 1) {
                 let dx = (a.x - b.x).abs();
                 let dy = (a.y - b.y).abs();
                 if (dx == step && dy == 0) || (dy == step && dx == 0) {
@@ -432,7 +522,11 @@ pub fn draw_territory_map(
     let tile_cr = CornerRadius::same(if interactive { 3 } else { 1 });
 
     let resp = if interactive {
-        Some(ui.interact(rect, ui.id().with(("territory_map", &territory.name)), Sense::click()))
+        Some(ui.interact(
+            rect,
+            ui.id().with(("territory_map", &territory.name, active_z)),
+            Sense::click(),
+        ))
     } else {
         None
     };
@@ -442,7 +536,7 @@ pub fn draw_territory_map(
     if let Some(hp) = hover_pos {
         let hit_r = (tile_sz * 0.65 + 4.0).powi(2);
         let mut best_dist = hit_r;
-        for (idx, t) in territory.tiles.iter().enumerate() {
+        for (idx, &t) in visible_tiles.iter().enumerate() {
             let pos = to_screen(t.x, t.y);
             let d2 = pos.distance_sq(hp);
             if d2 <= best_dist {
@@ -452,7 +546,7 @@ pub fn draw_territory_map(
         }
     }
 
-    for (idx, t) in territory.tiles.iter().enumerate() {
+    for (idx, &t) in visible_tiles.iter().enumerate() {
         let pos = to_screen(t.x, t.y);
         let is_cur = current_loc_id > 0 && t.location_id == current_loc_id;
         let is_hl = highlight_tiles.contains(&t.location_id);
@@ -534,7 +628,7 @@ pub fn draw_territory_map(
     if interactive {
         if let Some(r) = resp {
             if let Some(idx) = hovered_idx {
-                let t = &territory.tiles[idx];
+                let t = visible_tiles[idx];
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 let has_shop = territory.tile_shops.contains_key(&t.location_id);
                 let marker = TileMarker::classify(t, has_shop);
@@ -548,20 +642,24 @@ pub fn draw_territory_map(
                     .get(&t.location_id)
                     .map(|v| v.join(", "))
                     .unwrap_or_default();
+                let coords = if multi_level {
+                    format!("({}, {}, L{})", t.x, t.y, t.z)
+                } else {
+                    format!("({}, {})", t.x, t.y)
+                };
                 let mut tip = if let Some(mk) = marker {
                     format!(
-                        "#{}  {}  [{}]\nCoords: ({}, {})  |  {} visits",
+                        "#{}  {}  [{}]\nCoords: {}  |  {} visits",
                         t.location_id,
                         t.location_name,
                         mk.label(),
-                        t.x,
-                        t.y,
+                        coords,
                         t.visits
                     )
                 } else {
                     format!(
-                        "#{}  {}\nCoords: ({}, {})  |  {} visits",
-                        t.location_id, t.location_name, t.x, t.y, t.visits
+                        "#{}  {}\nCoords: {}  |  {} visits",
+                        t.location_id, t.location_name, coords, t.visits
                     )
                 };
                 if !shops_here.is_empty() {

@@ -13,7 +13,7 @@ use super::TrackerApp;
 use crate::db::{CachedGuild, CachedQuest};
 use crate::reader::{
     aggregate_bag_items, find_darkswords_pid, is_vk_down, send_key_g, DarkSwordsReader, GuildKind,
-    LocationInfo, QuestStatus,
+    LocationInfo, QuestInfo, QuestStatus, TargetInfo,
 };
 use crate::web_market::{self, WebListing};
 use crate::world_db::TrackedLocation;
@@ -44,6 +44,52 @@ fn loot_matches_bag_name(loot: &PendingChatLoot, bag_name: &str) -> bool {
         return rest.starts_with(' ') || rest.starts_with('(') || rest.starts_with('[');
     }
     false
+}
+
+/// Normalize a `TargetInfo::label` (strip aggro/flags and trailing `[level]` tag) for exact mob matching.
+fn normalize_target_mob_name(label: &str) -> String {
+    let stripped = crate::world_db::strip_mob_flags(label);
+    let s = stripped.trim();
+    if let Some(open) = s.rfind('[') {
+        if s.ends_with(']') {
+            let inner = &s[open + 1..s.len() - 1];
+            if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) {
+                return s[..open].trim().to_string();
+            }
+        }
+    }
+    s.to_string()
+}
+
+/// Find the target index of a mob in the current room that matches an active, tracked mission quest.
+/// Prefers `selected_target` if it already matches; returns `None` when no tracked mission mob is present.
+fn find_tracked_mission_mob_idx(
+    targets: &[TargetInfo],
+    quests: &[QuestInfo],
+    selected_target: usize,
+) -> Option<usize> {
+    let tracked_mobs: Vec<String> = quests
+        .iter()
+        .filter(|q| q.tracked && q.status == QuestStatus::InProgress)
+        .filter_map(|q| {
+            super::tabs::quests::extract_mission_mob(&q.name, &q.target_name, q.quest_type)
+        })
+        .collect();
+    if tracked_mobs.is_empty() {
+        return None;
+    }
+    let matches_tracked = |t: &TargetInfo| -> bool {
+        if !t.is_mob {
+            return false;
+        }
+        let norm = normalize_target_mob_name(&t.label);
+        tracked_mobs.iter().any(|m| m.eq_ignore_ascii_case(&norm))
+    };
+    targets
+        .get(selected_target)
+        .filter(|t| matches_tracked(t))
+        .map(|_| selected_target)
+        .or_else(|| targets.iter().position(matches_tracked))
 }
 
 /// Build a status-bar event (free fn so it can be assigned while other fields are borrowed).
@@ -204,7 +250,12 @@ impl TrackerApp {
                         let timer_due = self.last_num0.elapsed()
                             >= Duration::from_millis(self.auto_num0_ms);
                         if (moved || timer_due) && !snap.dblclick_attack_blocked {
-                            if let Some(idx) = preferred_mob_idx {
+                            let mission_mob_idx = find_tracked_mission_mob_idx(
+                                &snap.targets,
+                                &snap.quests,
+                                self.selected_target,
+                            );
+                            if let Some(idx) = mission_mob_idx {
                                 self.selected_target = idx;
                                 if r.signal_target(idx) {
                                     self.num0_count += 1;
@@ -1075,5 +1126,50 @@ mod branch_tests {
         assert_eq!(ranked[0].dist, Some(2));
         assert_eq!(ranked[3].tier, BranchTier::OtherWorld);
         assert_eq!(ranked[4].tier, BranchTier::Unknown);
+    }
+
+    #[test]
+    fn auto_attack_only_targets_tracked_mission_mobs() {
+        use crate::reader::QuestType;
+
+        let targets = vec![
+            TargetInfo { index: 1, entity_id: -1, is_mob: true, level: 325, label: "Robber Archer [325]".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 2, entity_id: -2, is_mob: true, level: 320, label: "Robber [320]".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 3, entity_id: -3, is_mob: true, level: 365, label: "Heras Crab".into(), click_x: 0, click_y: 0 },
+        ];
+        let quests = vec![
+            // Tracked & InProgress: should match "Robber [320]" (index 1), NOT "Robber Archer [325]"
+            QuestInfo {
+                quest_id: 1,
+                name: "!Mission: Robber".into(),
+                quest_type: QuestType::Kill,
+                status: QuestStatus::InProgress,
+                tracked: true,
+                ..Default::default()
+            },
+            // ReadyToTurnIn: should NOT be attacked anymore
+            QuestInfo {
+                quest_id: 2,
+                name: "!Mission: Heras Crab".into(),
+                quest_type: QuestType::Kill,
+                status: QuestStatus::ReadyToTurnIn,
+                tracked: true,
+                ..Default::default()
+            },
+            // Untracked: should NOT be attacked
+            QuestInfo {
+                quest_id: 3,
+                name: "!Mission: Robber Archer".into(),
+                quest_type: QuestType::Kill,
+                status: QuestStatus::InProgress,
+                tracked: false,
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(find_tracked_mission_mob_idx(&targets, &quests, 0), Some(1));
+        // When no tracked mission mob is in the room, returns None
+        let other_targets = vec![targets[0].clone(), targets[2].clone()];
+        assert_eq!(find_tracked_mission_mob_idx(&other_targets, &quests, 0), None);
     }
 }

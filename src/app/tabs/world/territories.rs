@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 
 use super::cache::UnifiedTerritory;
 use super::visuals::{
-    draw_drop_sprite, draw_mob_portrait, draw_territory_map, format_level_range,
-    level_difficulty_color, world_empty_state, TileMarker,
+    draw_drop_sprite, draw_mob_portrait, draw_territory_level_bar, draw_territory_map,
+    format_level_range, level_difficulty_color, world_empty_state, TileMarker,
 };
 use super::{LiveWorldCtx, WorldNavAction, INSPECTOR_WIDTH, PANE_GAP};
 
@@ -242,7 +242,13 @@ impl TrackerApp {
             Pos2::new(rect.left() + 10.0, rect.center().y - 27.0),
             Vec2::new(68.0, 54.0),
         );
-        draw_territory_map(ui, mini_rect, &grp, live.current_loc_id, None, false);
+        let thumb_z = self
+            .world_territory_z
+            .get(&grp.name.to_lowercase())
+            .copied()
+            .filter(|z| grp.levels.contains(z))
+            .or_else(|| Some(grp.default_level(live.current_loc_id)));
+        draw_territory_map(ui, mini_rect, &grp, live.current_loc_id, thumb_z, None, false);
 
         // Right: Overlapping resident mob portraits (up to 4)
         let portrait_count = grp.mobs.len().min(4);
@@ -301,13 +307,19 @@ impl TrackerApp {
                 }
             });
 
+            let levels_suffix = if grp.levels.len() > 1 {
+                format!("  ·  {} levels", grp.levels.len())
+            } else {
+                String::new()
+            };
             label_trunc(
                 ui,
                 small(
                     format!(
-                        "{} mobs  ·  {} tiles  ·  {} visits",
+                        "{} mobs  ·  {} tiles{}  ·  {} visits",
                         grp.mobs.len(),
                         grp.tiles.len(),
+                        levels_suffix,
                         grp.total_visits
                     ),
                     TEXT_DIM,
@@ -404,6 +416,21 @@ impl TrackerApp {
                         }
                     });
 
+                    // Floor/Level switcher for multi-level territories
+                    let tkey = grp.name.to_lowercase();
+                    let player_z = grp.player_level(live.current_loc_id);
+                    let selected_z = self
+                        .world_territory_z
+                        .get(&tkey)
+                        .copied()
+                        .filter(|z| grp.levels.contains(z))
+                        .unwrap_or_else(|| grp.default_level(live.current_loc_id));
+                    if let Some(new_z) =
+                        draw_territory_level_bar(ui, &grp.levels, selected_z, player_z)
+                    {
+                        self.world_territory_z.insert(tkey, new_z);
+                    }
+
                     // Interactive (x, y) Territory Map
                     let map_w = (ui.available_width() - 4.0).max(180.0);
                     let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, 236.0), Sense::hover());
@@ -412,6 +439,7 @@ impl TrackerApp {
                         mr,
                         &grp,
                         live.current_loc_id,
+                        Some(selected_z),
                         self.world_hovered_territory_mob.as_deref(),
                         true,
                     ) {

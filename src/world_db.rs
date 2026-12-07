@@ -12,6 +12,7 @@ pub struct TrackedLocation {
     pub location_name: String,
     pub x: i32,
     pub y: i32,
+    pub z: i32,
     pub region: String,
     pub kingdom: String,
     pub world: String,
@@ -95,7 +96,7 @@ impl WorldDb {
     fn load_all(&mut self) {
         self.db.with_conn(|conn| {
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT location_id, location_name, x, y, region, kingdom, world, visits, last_seen, marker
+                "SELECT location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker
                  FROM locations",
             ) {
                 if let Ok(rows) = stmt.query_map([], |row| {
@@ -104,12 +105,13 @@ impl WorldDb {
                         location_name: row.get(1)?,
                         x: row.get(2)?,
                         y: row.get(3)?,
-                        region: row.get(4)?,
-                        kingdom: row.get(5)?,
-                        world: row.get(6)?,
-                        visits: row.get::<_, i64>(7)? as u32,
-                        last_seen: row.get::<_, i64>(8)? as u64,
-                        marker: row.get::<_, i32>(9).unwrap_or(0),
+                        z: row.get::<_, i32>(4).unwrap_or(0),
+                        region: row.get(5)?,
+                        kingdom: row.get(6)?,
+                        world: row.get(7)?,
+                        visits: row.get::<_, i64>(8)? as u32,
+                        last_seen: row.get::<_, i64>(9)? as u64,
+                        marker: row.get::<_, i32>(10).unwrap_or(0),
                     })
                 }) {
                     for loc in rows.flatten() {
@@ -168,12 +170,13 @@ impl WorldDb {
         self.db.with_conn(|conn| {
             let _ = conn.execute(
                 "INSERT INTO locations
-                 (location_id, location_name, x, y, region, kingdom, world, visits, last_seen, marker)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(location_id) DO UPDATE SET
                     location_name = excluded.location_name,
                     x = excluded.x,
                     y = excluded.y,
+                    z = excluded.z,
                     region = excluded.region,
                     kingdom = excluded.kingdom,
                     world = excluded.world,
@@ -185,6 +188,7 @@ impl WorldDb {
                     l.location_name,
                     l.x,
                     l.y,
+                    l.z,
                     l.region,
                     l.kingdom,
                     l.world,
@@ -204,12 +208,13 @@ impl WorldDb {
             {
                 let Ok(mut stmt) = tx.prepare(
                     "INSERT INTO locations
-                     (location_id, location_name, x, y, region, kingdom, world, visits, last_seen, marker)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                      ON CONFLICT(location_id) DO UPDATE SET
                         location_name = excluded.location_name,
                         x = excluded.x,
                         y = excluded.y,
+                        z = excluded.z,
                         region = excluded.region,
                         kingdom = excluded.kingdom,
                         world = excluded.world,
@@ -226,6 +231,7 @@ impl WorldDb {
                             l.location_name,
                             l.x,
                             l.y,
+                            l.z,
                             l.region,
                             l.kingdom,
                             l.world,
@@ -383,6 +389,10 @@ impl WorldDb {
             match self.locations.get_mut(&t.location_id) {
                 Some(e) => {
                     let mut touched = false;
+                    if e.z != t.z {
+                        e.z = t.z;
+                        touched = true;
+                    }
                     if e.marker != t.marker {
                         e.marker = t.marker;
                         touched = true;
@@ -415,6 +425,7 @@ impl WorldDb {
                             location_name: t.location_name.clone(),
                             x: t.x,
                             y: t.y,
+                            z: t.z,
                             region: t.region.clone(),
                             kingdom: t.kingdom.clone(),
                             world: t.world.clone(),
@@ -445,6 +456,7 @@ impl WorldDb {
                 e.location_name = loc.location_name.clone();
                 e.x = loc.x;
                 e.y = loc.y;
+                e.z = loc.z;
                 e.region = loc.region.clone();
                 e.kingdom = loc.kingdom.clone();
                 e.world = loc.world.clone();
@@ -460,6 +472,7 @@ impl WorldDb {
                         location_name: loc.location_name.clone(),
                         x: loc.x,
                         y: loc.y,
+                        z: loc.z,
                         region: loc.region.clone(),
                         kingdom: loc.kingdom.clone(),
                         world: loc.world.clone(),

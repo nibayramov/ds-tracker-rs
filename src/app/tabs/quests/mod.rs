@@ -20,7 +20,7 @@ use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
-pub use model::{QuestsUiState, RegionEntry};
+pub use model::{extract_mission_mob, QuestsUiState, RegionEntry};
 use model::{build_enriched_quests, format_quest_dialogue, matches_filters, sort_quests, EnrichedQuest};
 
 const INSPECTOR_BREAKPOINT: f32 = 860.0;

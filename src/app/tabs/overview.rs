@@ -8,12 +8,22 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2,
 };
 
+use std::collections::BTreeSet;
+
+use crate::app::mob_avatars::MobAvatarCache;
 use crate::app::session::{format_compact, format_duration, SessionTracker};
 use crate::app::state::{ActiveTab, UiAction};
 use crate::app::tabs::gear::detect_build;
+use crate::app::tabs::quests::RegionEntry;
+use crate::app::tabs::world::{
+    draw_territory_level_bar, draw_territory_map, format_level_range, level_difficulty_color,
+    TileMarker, UnifiedTerritory,
+};
 use crate::app::TrackerApp;
+use crate::bestiary::BestiaryDb;
 use crate::prices::PriceDb;
-use crate::reader::{BagItem, GameSnapshot, InventoryItem};
+use crate::reader::{BagItem, GameSnapshot, InventoryItem, QuestInfo, QuestStatus};
+use crate::world_db::{strip_mob_flags, WorldDb};
 use crate::ui::charts::{self, ChartOptions, ChartSeries};
 use crate::ui::icons;
 use crate::ui::theme::*;
@@ -47,6 +57,13 @@ impl TimeWindow {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverviewSubTab {
+    #[default]
+    Live,
+    Analytics,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum BreakdownMode {
     #[default]
     Zones,
@@ -55,6 +72,7 @@ pub enum BreakdownMode {
 
 #[derive(Default)]
 pub struct OverviewUiState {
+    pub subtab: OverviewSubTab,
     pub perf_metric: PerfMetric,
     pub time_window: TimeWindow,
     pub breakdown_mode: BreakdownMode,
@@ -75,6 +93,10 @@ pub struct OverviewUiState {
     cached_vitals_gen: u64,
     cached_hp_pts: Vec<(f32, f64)>,
     cached_mp_pts: Vec<(f32, f64)>,
+
+    // Overview current territory map floor selection (auto-follows player when they change region or z)
+    map_z_override: Option<(String, i32)>,
+    last_player_zone_z: (String, i32),
 }
 
 impl OverviewUiState {
@@ -143,6 +165,15 @@ impl OverviewUiState {
 
 impl TrackerApp {
     pub(crate) fn render_overview_tab(&mut self, ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
+        self.world_cache
+            .ensure_fresh(&self.world_db, &self.bestiary_db, &self.price_db);
+        let cur_territory_key = if !snap.location.region.is_empty() {
+            snap.location.region.as_str()
+        } else {
+            snap.location.location_name.as_str()
+        };
+        let cur_territory = self.world_cache.get_territory(cur_territory_key).cloned();
+
         self.overview_ui.refresh_caches(
             &self.session,
             &self.bag_items,
@@ -171,91 +202,174 @@ impl TrackerApp {
                     &mut self.pending,
                 );
 
-                // 2. Session KPI Strip (4 tiles + mini sparklines + Reset)
-                render_session_kpi_strip(
-                    ui,
-                    &self.session,
-                    &self.overview_ui.cached_xp_spark,
-                    &self.overview_ui.cached_gold_spark,
-                    &mut reset_session,
-                );
+                // 2. Overview sub-tab switcher: Live (Location / Mobs / Quests) vs Graphs & Session
+                ui.horizontal(|ui| {
+                    segmented(
+                        ui,
+                        &mut self.overview_ui.subtab,
+                        &[
+                            (
+                                OverviewSubTab::Live,
+                                format!("{} Live", icons::COMPASS),
+                            ),
+                            (
+                                OverviewSubTab::Analytics,
+                                format!("{} Graphs & Session", icons::CHART_BAR),
+                            ),
+                        ],
+                    );
+                });
 
-                // 3. Main 2-column dashboard: Left (Graphs & Breakdowns), Right (Location, Targets, Drops)
                 let avail = ui.available_width();
-                if wide && avail >= 680.0 {
-                    let gap = 12.0;
-                    let left_w = ((avail - gap) * 0.58).floor();
-                    let right_w = (avail - gap - left_w).max(240.0);
+                match self.overview_ui.subtab {
+                    OverviewSubTab::Live => {
+                        if wide && avail >= 680.0 {
+                            let gap = 12.0;
+                            let left_w = ((avail - gap) * 0.52).floor();
+                            let right_w = (avail - gap - left_w).max(260.0);
 
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
 
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(left_w, 0.0),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                                render_performance_graph_card(
-                                    ui,
-                                    &self.session,
-                                    &mut self.overview_ui,
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(left_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                        render_location_card(
+                                            ui,
+                                            snap,
+                                            cur_territory.as_ref(),
+                                            &mut self.overview_ui,
+                                            wide,
+                                            &mut self.pending,
+                                        );
+                                    },
                                 );
-                                render_vitals_timeline_card(
-                        ui,
-                        snap,
-                        &self.session,
-                        &self.overview_ui.cached_hp_pts,
-                        &self.overview_ui.cached_mp_pts,
-                    );
-                                render_breakdown_card(
-                                    ui,
-                                    snap,
-                                    bag_value,
-                                    &self.session,
-                                    &mut self.overview_ui.breakdown_mode,
+
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(right_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                        render_targets_card(
+                                            ui,
+                                            snap,
+                                            self.selected_target,
+                                            &self.bestiary_db,
+                                            &mut self.mob_avatars,
+                                            &mut self.pending,
+                                        );
+                                        render_active_quests_card(
+                                            ui,
+                                            snap,
+                                            &self.region_id_map,
+                                            &self.world_db,
+                                            &mut self.quests_ui.selected_id,
+                                            &mut self.pending,
+                                        );
+                                    },
                                 );
-                            },
+                            });
+                        } else {
+                            render_location_card(
+                                ui,
+                                snap,
+                                cur_territory.as_ref(),
+                                &mut self.overview_ui,
+                                wide,
+                                &mut self.pending,
+                            );
+                            render_targets_card(
+                                ui,
+                                snap,
+                                self.selected_target,
+                                &self.bestiary_db,
+                                &mut self.mob_avatars,
+                                &mut self.pending,
+                            );
+                            render_active_quests_card(
+                                ui,
+                                snap,
+                                &self.region_id_map,
+                                &self.world_db,
+                                &mut self.quests_ui.selected_id,
+                                &mut self.pending,
+                            );
+                        }
+                    }
+                    OverviewSubTab::Analytics => {
+                        render_session_kpi_strip(
+                            ui,
+                            &self.session,
+                            &self.overview_ui.cached_xp_spark,
+                            &self.overview_ui.cached_gold_spark,
+                            &mut reset_session,
                         );
-
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(right_w, 0.0),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
-                                render_location_card(ui, snap, &mut self.pending);
-                                render_targets_card(
-                                    ui,
-                                    snap,
-                                    self.selected_target,
-                                    &mut self.pending,
+                        if wide && avail >= 680.0 {
+                            let gap = 12.0;
+                            let left_w = ((avail - gap) * 0.58).floor();
+                            let right_w = (avail - gap - left_w).max(240.0);
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(left_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                        render_performance_graph_card(
+                                            ui,
+                                            &self.session,
+                                            &mut self.overview_ui,
+                                        );
+                                        render_vitals_timeline_card(
+                                            ui,
+                                            snap,
+                                            &self.session,
+                                            &self.overview_ui.cached_hp_pts,
+                                            &self.overview_ui.cached_mp_pts,
+                                        );
+                                    },
                                 );
-                                render_session_drops_card(
-                                    ui,
-                                    &self.session,
-                                    &mut self.pending,
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(right_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                                        render_breakdown_card(
+                                            ui,
+                                            snap,
+                                            bag_value,
+                                            &self.session,
+                                            &mut self.overview_ui.breakdown_mode,
+                                        );
+                                        render_session_drops_card(
+                                            ui,
+                                            &self.session,
+                                            &mut self.pending,
+                                        );
+                                    },
                                 );
-                            },
-                        );
-                    });
-                } else {
-                    render_location_card(ui, snap, &mut self.pending);
-                    render_targets_card(ui, snap, self.selected_target, &mut self.pending);
-                    render_performance_graph_card(ui, &self.session, &mut self.overview_ui);
-                    render_vitals_timeline_card(
-                        ui,
-                        snap,
-                        &self.session,
-                        &self.overview_ui.cached_hp_pts,
-                        &self.overview_ui.cached_mp_pts,
-                    );
-                    render_breakdown_card(
-                        ui,
-                        snap,
-                        bag_value,
-                        &self.session,
-                        &mut self.overview_ui.breakdown_mode,
-                    );
-                    render_session_drops_card(ui, &self.session, &mut self.pending);
+                            });
+                        } else {
+                            render_performance_graph_card(ui, &self.session, &mut self.overview_ui);
+                            render_vitals_timeline_card(
+                                ui,
+                                snap,
+                                &self.session,
+                                &self.overview_ui.cached_hp_pts,
+                                &self.overview_ui.cached_mp_pts,
+                            );
+                            render_breakdown_card(
+                                ui,
+                                snap,
+                                bag_value,
+                                &self.session,
+                                &mut self.overview_ui.breakdown_mode,
+                            );
+                            render_session_drops_card(ui, &self.session, &mut self.pending);
+                        }
+                    }
                 }
             });
 
@@ -847,36 +961,69 @@ fn render_breakdown_card(
     );
 }
 
-fn render_location_card(ui: &mut Ui, snap: &GameSnapshot, actions: &mut Vec<UiAction>) {
+fn render_location_card(
+    ui: &mut Ui,
+    snap: &GameSnapshot,
+    territory: Option<&UnifiedTerritory>,
+    overview_ui: &mut OverviewUiState,
+    wide: bool,
+    actions: &mut Vec<UiAction>,
+) {
     let loc = &snap.location;
+    let multi_level = territory.map(|t| t.levels.len() > 1).unwrap_or(false);
+    let coords_str = if multi_level || loc.z != 0 {
+        format!("({}, {}, L{})", loc.x, loc.y, loc.z)
+    } else {
+        format!("({}, {})", loc.x, loc.y)
+    };
+
+    let mut local_actions: Vec<UiAction> = Vec::new();
+    let mut header_actions: Vec<UiAction> = Vec::new();
+
     card_titled(
         ui,
         "Location",
         |ui| {
+            if let Some(t) = territory {
+                if ghost_button(ui, format!("{} Atlas", icons::MAP_TRIFOLD), TEXT_DIM)
+                    .on_hover_text("Open current territory in World Codex")
+                    .clicked()
+                {
+                    header_actions.push(UiAction::OpenTerritory(t.name.clone()));
+                }
+            }
             if loc.location_id > 0
                 && loc_chip(ui, loc.location_id)
                     .on_hover_text("Copy current location #ID")
                     .clicked()
             {
-                actions.push(UiAction::MoveTo(
+                header_actions.push(UiAction::MoveTo(
                     loc.location_id,
                     loc.location_name.clone(),
                 ));
             }
-            label_nowrap(ui, mono(format!("({}, {})", loc.x, loc.y), TEXT_DIM));
+            label_nowrap(ui, mono(coords_str, TEXT_DIM));
         },
         |ui| {
-            label_trunc(
-                ui,
-                RichText::new(if loc.location_name.is_empty() {
-                    "Unknown Location"
-                } else {
-                    &loc.location_name
-                })
-                .size(SIZE_TITLE)
-                .strong()
-                .color(TEXT),
-            );
+            ui.horizontal_wrapped(|ui| {
+                label_trunc(
+                    ui,
+                    RichText::new(if loc.location_name.is_empty() {
+                        "Unknown Location"
+                    } else {
+                        &loc.location_name
+                    })
+                    .size(SIZE_TITLE)
+                    .strong()
+                    .color(TEXT),
+                );
+                if let Some(t) = territory {
+                    if let Some(lvl) = format_level_range(t.min_level, t.max_level) {
+                        let pl = (snap.level > 0).then_some(snap.level);
+                        pill(ui, lvl, level_difficulty_color(t.min_level, pl));
+                    }
+                }
+            });
             let parts: Vec<&str> = [
                 loc.world.as_str(),
                 loc.kingdom.as_str(),
@@ -888,14 +1035,93 @@ fn render_location_card(ui: &mut Ui, snap: &GameSnapshot, actions: &mut Vec<UiAc
             if !parts.is_empty() {
                 label_trunc(ui, small(parts.join("  ›  "), TEXT_DIM));
             }
+
+            if let Some(t) = territory.filter(|t| !t.tiles.is_empty()) {
+                ui.add_space(6.0);
+
+                // Auto-follow player when they change region or floor (z) in-game
+                let cur_zone_z = (t.name.to_lowercase(), loc.z);
+                if overview_ui.last_player_zone_z != cur_zone_z {
+                    overview_ui.last_player_zone_z = cur_zone_z.clone();
+                    overview_ui.map_z_override = None;
+                }
+
+                let player_z = t.player_level(loc.location_id).or(Some(loc.z));
+                let selected_z = overview_ui
+                    .map_z_override
+                    .as_ref()
+                    .filter(|(r, z)| r.eq_ignore_ascii_case(&t.name) && t.levels.contains(z))
+                    .map(|(_, z)| *z)
+                    .unwrap_or_else(|| t.default_level(loc.location_id));
+
+                if let Some(new_z) = draw_territory_level_bar(ui, &t.levels, selected_z, player_z) {
+                    overview_ui.map_z_override = Some((t.name.clone(), new_z));
+                }
+
+                let map_w = ui.available_width().max(180.0);
+                let map_h = if wide { 196.0 } else { 176.0 };
+                let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, map_h), Sense::hover());
+                if let Some((tid, tname)) = draw_territory_map(
+                    ui,
+                    mr,
+                    t,
+                    loc.location_id,
+                    Some(selected_z),
+                    None,
+                    true,
+                ) {
+                    local_actions.push(UiAction::MoveTo(tid, format!("{tname} ({})", t.name)));
+                }
+
+                // Compact legend strip for current floor
+                let mut present_markers: BTreeSet<TileMarker> = BTreeSet::new();
+                for tile in &t.tiles {
+                    if t.levels.len() > 1 && tile.z != selected_z {
+                        continue;
+                    }
+                    let has_shop = t.tile_shops.contains_key(&tile.location_id);
+                    if let Some(mk) = TileMarker::classify(tile, has_shop) {
+                        present_markers.insert(mk);
+                    }
+                }
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+                    for (col, lbl) in [
+                        (TEAL, "You"),
+                        (AMBER, "Mob"),
+                        (mix(BORDER_HI, BLUE, 0.45), "Tile"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            dot(ui, col);
+                            label_nowrap(ui, small(lbl, TEXT_FAINT));
+                        });
+                    }
+                    for mk in &present_markers {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.5;
+                            label_nowrap(
+                                ui,
+                                RichText::new(mk.icon()).size(11.0).color(mk.color()),
+                            );
+                            label_nowrap(ui, small(mk.label(), TEXT_FAINT));
+                        });
+                    }
+                });
+            }
         },
     );
+    actions.extend(header_actions);
+    actions.extend(local_actions);
 }
 
 fn render_targets_card(
     ui: &mut Ui,
     snap: &GameSnapshot,
     selected_target: usize,
+    bestiary_db: &BestiaryDb,
+    mob_avatars: &mut MobAvatarCache,
     actions: &mut Vec<UiAction>,
 ) {
     let title = format!("Targets in Room ({})", snap.targets.len());
@@ -951,17 +1177,57 @@ fn render_targets_card(
                                 if selected { GOLD } else { TEXT_DIM },
                             );
 
-                            let kind_icon = if t.is_mob && !t.label.starts_with("pers ") {
-                                icons::SWORD
+                            let is_mob_row = t.is_mob && !t.label.starts_with("pers ");
+                            let portrait_tex = if is_mob_row {
+                                let clean_raw = strip_mob_flags(&t.label);
+                                let clean_name = match clean_raw.rfind('[') {
+                                    Some(open) if clean_raw.ends_with(']') => {
+                                        clean_raw[..open].trim()
+                                    }
+                                    _ => clean_raw.trim(),
+                                };
+                                let avatar_id = bestiary_db
+                                    .mobs
+                                    .values()
+                                    .find(|m| m.name.eq_ignore_ascii_case(clean_name))
+                                    .map(|m| m.avatar_id)
+                                    .unwrap_or(0);
+                                mob_avatars.get_or_request(clean_name, avatar_id)
                             } else {
-                                icons::USER
+                                None
                             };
-                            label_nowrap(
-                                ui,
-                                RichText::new(kind_icon)
-                                    .size(12.5)
-                                    .color(if t.is_mob { AMBER } else { BLUE }),
-                            );
+
+                            if let Some(tex) = portrait_tex {
+                                let (img_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(26.0, 34.0), Sense::hover());
+                                ui.painter().image(
+                                    tex,
+                                    img_rect,
+                                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().rect_stroke(
+                                    img_rect,
+                                    CornerRadius::same(4),
+                                    Stroke::new(
+                                        1.0_f32,
+                                        if selected { GOLD } else { BORDER_HI },
+                                    ),
+                                    StrokeKind::Inside,
+                                );
+                            } else {
+                                let kind_icon = if is_mob_row {
+                                    icons::SWORD
+                                } else {
+                                    icons::USER
+                                };
+                                label_nowrap(
+                                    ui,
+                                    RichText::new(kind_icon)
+                                        .size(12.5)
+                                        .color(if t.is_mob { AMBER } else { BLUE }),
+                                );
+                            }
 
                             let name_rt = RichText::new(&t.label).color(if selected {
                                 TEXT
@@ -1110,4 +1376,226 @@ fn render_session_drops_card(
             }
         },
     );
+}
+
+fn render_active_quests_card(
+    ui: &mut Ui,
+    snap: &GameSnapshot,
+    region_id_map: &std::collections::HashMap<i32, RegionEntry>,
+    world_db: &WorldDb,
+    selected_quest_id: &mut Option<i32>,
+    actions: &mut Vec<UiAction>,
+) {
+    let mut active: Vec<&QuestInfo> = snap
+        .quests
+        .iter()
+        .filter(|q| q.status == QuestStatus::InProgress)
+        .collect();
+    let ready_count = snap
+        .quests
+        .iter()
+        .filter(|q| q.status == QuestStatus::ReadyToTurnIn)
+        .count();
+
+    let cur_region_id = snap.location.region_id;
+    let cur_region_name = snap.location.region.as_str();
+
+    let resolve_loc = |q: &QuestInfo| -> (String, Option<i32>, bool) {
+        if q.target_loc_or_region < 0 {
+            let lid = -q.target_loc_or_region;
+            let region = world_db
+                .locations
+                .get(&lid)
+                .map(|l| l.region.clone())
+                .unwrap_or_default();
+            let same = lid == snap.location.location_id
+                || (!region.is_empty() && region.eq_ignore_ascii_case(cur_region_name));
+            (region, Some(lid), same)
+        } else if q.target_loc_or_region > 0 {
+            if let Some(reg) = region_id_map.get(&q.target_loc_or_region) {
+                let same = q.target_loc_or_region == cur_region_id
+                    || reg.region.eq_ignore_ascii_case(cur_region_name);
+                let lid = (reg.entry_loc_id > 0).then_some(reg.entry_loc_id);
+                (reg.region.clone(), lid, same)
+            } else {
+                (String::new(), None, false)
+            }
+        } else {
+            (String::new(), None, false)
+        }
+    };
+
+    // Prioritize: in current region -> tracked -> higher progress -> title
+    active.sort_by(|a, b| {
+        let (_, _, a_here) = resolve_loc(a);
+        let (_, _, b_here) = resolve_loc(b);
+        let a_pct = if a.required_count > 0 {
+            a.current_count as f32 / a.required_count as f32
+        } else {
+            0.0
+        };
+        let b_pct = if b.required_count > 0 {
+            b.current_count as f32 / b.required_count as f32
+        } else {
+            0.0
+        };
+        b_here
+            .cmp(&a_here)
+            .then_with(|| b.tracked.cmp(&a.tracked))
+            .then_with(|| b_pct.partial_cmp(&a_pct).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let mut open_all = false;
+    card_titled(
+        ui,
+        "Active Quests",
+        |ui| {
+            if ready_count > 0 {
+                pill(ui, format!("{ready_count} ready"), GREEN);
+            }
+            if !active.is_empty() {
+                pill(ui, format!("{} active", active.len()), BLUE);
+            }
+            if ghost_button(ui, format!("All {}", icons::ARROW_RIGHT), GOLD)
+                .on_hover_text("Open full Quests tab")
+                .clicked()
+            {
+                open_all = true;
+            }
+        },
+        |ui| {
+            if active.is_empty() {
+                if ready_count > 0 {
+                    ui.horizontal(|ui| {
+                        dot(ui, GREEN);
+                        ui.label(small(
+                            format!(
+                                "No quests in progress — {ready_count} ready to turn in."
+                            ),
+                            GREEN,
+                        ));
+                    });
+                } else {
+                    ui.label(small("No active quests in your journal.", TEXT_DIM));
+                }
+                return;
+            }
+
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let max_show = 6;
+            for q in active.iter().take(max_show) {
+                let (region, travel_loc, is_here) = resolve_loc(q);
+                let title = q
+                    .name
+                    .strip_prefix("!Mission:")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&q.name);
+
+                let frame_resp = egui::Frame::NONE
+                    .fill(SURFACE_HI)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if is_here { tint(TEAL, 0.45) } else { BORDER },
+                    ))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    label_trunc(
+                                        ui,
+                                        RichText::new(title)
+                                            .size(SIZE_SMALL + 0.5)
+                                            .strong()
+                                            .color(TEXT),
+                                    );
+                                    if q.tracked {
+                                        ui.label(
+                                            RichText::new(icons::PUSH_PIN)
+                                                .size(11.0)
+                                                .color(BLUE),
+                                        );
+                                    }
+                                    if is_here {
+                                        pill(ui, "Here", TEAL);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if q.required_count > 0 {
+                                        let ratio = (q.current_count.max(0) as f32
+                                            / q.required_count as f32)
+                                            .clamp(0.0, 1.0);
+                                        progress(ui, ratio, BLUE, 64.0, 5.0);
+                                        ui.label(mono(
+                                            format!("{}/{}", q.current_count, q.required_count),
+                                            BLUE,
+                                        ));
+                                    }
+                                    if !region.is_empty() {
+                                        ui.label(small(
+                                            format!("{} {region}", icons::MAP_PIN),
+                                            if is_here { TEAL } else { TEXT_DIM },
+                                        ));
+                                    }
+                                });
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(lid) = travel_loc {
+                                    let lbl = if region.is_empty() {
+                                        format!("Location #{lid}")
+                                    } else {
+                                        format!("{region} (#{lid})")
+                                    };
+                                    if icon_button(
+                                        ui,
+                                        icons::ARROW_RIGHT,
+                                        &format!("Auto-walk to {lbl}"),
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(UiAction::MoveTo(lid, lbl));
+                                    }
+                                }
+                            });
+                        });
+                    })
+                    .response;
+
+                let interact = ui.interact(
+                    frame_resp.rect,
+                    ui.id().with(("ov_quest", q.quest_id)),
+                    Sense::click(),
+                );
+                if interact
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Click to inspect in Quests tab")
+                    .clicked()
+                {
+                    *selected_quest_id = Some(q.quest_id);
+                    actions.push(UiAction::OpenTab(ActiveTab::Quests));
+                }
+            }
+
+            if active.len() > max_show {
+                let more = active.len() - max_show;
+                if ghost_button(
+                    ui,
+                    format!("+ {more} more active quests {}", icons::ARROW_RIGHT),
+                    TEXT_DIM,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::OpenTab(ActiveTab::Quests));
+                }
+            }
+        },
+    );
+    if open_all {
+        actions.push(UiAction::OpenTab(ActiveTab::Quests));
+    }
 }

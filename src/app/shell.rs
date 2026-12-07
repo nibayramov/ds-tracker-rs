@@ -467,6 +467,32 @@ impl TrackerApp {
                     .on_hover_text(
                         "DarkSwords blocks TargetPanel double-click attacks while AGR (W) is active.",
                     );
+            } else if self.auto_num0 {
+                let tracked_mobs = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| {
+                        s.quests
+                            .iter()
+                            .filter(|q| {
+                                q.tracked
+                                    && q.status == crate::reader::QuestStatus::InProgress
+                                    && super::tabs::quests::extract_mission_mob(
+                                        &q.name,
+                                        &q.target_name,
+                                        q.quest_type,
+                                    )
+                                    .is_some()
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let (txt, col) = if tracked_mobs > 0 {
+                    (format!("Tracked mission mobs ({tracked_mobs})"), TEAL)
+                } else {
+                    ("No tracked mission mobs".to_string(), TEXT_FAINT)
+                };
+                label_nowrap(ui, small(txt, col));
             }
         }
 
