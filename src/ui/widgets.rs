@@ -442,6 +442,52 @@ pub fn dot(ui: &mut Ui, color: Color32) {
         .circle_stroke(r.center(), 4.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)));
 }
 
+/// Self-sized `[dot + label]` legend item so `horizontal_wrapped` wraps it cleanly.
+pub fn legend_dot(ui: &mut Ui, color: Color32, label: &str) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(SIZE_SMALL), TEXT_FAINT);
+    let dot_w = 8.0;
+    let gap = 4.0;
+    let h = galley.size().y.max(10.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(dot_w + gap + galley.size().x, h), Sense::hover());
+    let center = egui::pos2(rect.left() + dot_w * 0.5, rect.center().y);
+    let p = ui.painter();
+    p.circle_filled(center, 3.5, color);
+    p.circle_stroke(center, 4.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)));
+    p.galley(
+        egui::pos2(rect.left() + dot_w + gap, rect.center().y - galley.size().y * 0.5),
+        galley,
+        TEXT_FAINT,
+    );
+}
+
+/// Self-sized `[icon + label]` legend item so `horizontal_wrapped` wraps it cleanly.
+pub fn legend_icon(ui: &mut Ui, icon: &str, icon_color: Color32, label: &str) {
+    let icon_galley = ui
+        .painter()
+        .layout_no_wrap(icon.to_owned(), FontId::proportional(11.0), icon_color);
+    let lbl_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(SIZE_SMALL), TEXT_FAINT);
+    let gap = 3.0;
+    let h = icon_galley.size().y.max(lbl_galley.size().y);
+    let total_w = icon_galley.size().x + gap + lbl_galley.size().x;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
+    let p = ui.painter();
+    let icon_w = icon_galley.size().x;
+    p.galley(
+        egui::pos2(rect.left(), rect.center().y - icon_galley.size().y * 0.5),
+        icon_galley,
+        icon_color,
+    );
+    p.galley(
+        egui::pos2(rect.left() + icon_w + gap, rect.center().y - lbl_galley.size().y * 0.5),
+        lbl_galley,
+        TEXT_FAINT,
+    );
+}
+
 /// Paint text at a position (helper for custom-painted widgets).
 pub fn paint_text(ui: &Ui, pos: egui::Pos2, anchor: Align2, text: &str, size: f32, color: Color32) {
     ui.painter()

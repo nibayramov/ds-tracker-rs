@@ -107,6 +107,13 @@ pub struct TerritoryMobEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct ExitTarget {
+    pub location_name: String,
+    pub region: String,
+    pub z: i32,
+}
+
+#[derive(Clone, Debug)]
 pub struct UnifiedTerritory {
     pub name: String,
     pub kingdom: String,
@@ -118,6 +125,7 @@ pub struct UnifiedTerritory {
     pub mobs: Vec<TerritoryMobEntry>,
     pub tile_mobs: HashMap<i32, Vec<String>>,
     pub tile_shops: HashMap<i32, Vec<String>>,
+    pub exit_targets: HashMap<i32, ExitTarget>,
     pub notable_drops: Vec<UnifiedDrop>,
     pub min_x: i32,
     pub max_x: i32,
@@ -538,6 +546,7 @@ impl WorldIndexCache {
                 mobs: Vec::new(),
                 tile_mobs: HashMap::new(),
                 tile_shops: HashMap::new(),
+                exit_targets: HashMap::new(),
                 notable_drops: Vec::new(),
                 min_x: i32::MAX,
                 max_x: i32::MIN,
@@ -554,6 +563,22 @@ impl WorldIndexCache {
             grp.max_y = grp.max_y.max(l.y);
             if let Some(shops) = shops_by_loc.get(&l.location_id) {
                 grp.tile_shops.insert(l.location_id, shops.clone());
+            }
+            for nb_id in [l.exit_up, l.exit_down, l.exit_n, l.exit_s, l.exit_w, l.exit_e] {
+                if nb_id > 0 && !grp.exit_targets.contains_key(&nb_id) {
+                    if let Some(nb) = world.locations.get(&nb_id) {
+                        if !nb.region.eq_ignore_ascii_case(&grp.name) || nb.z != l.z {
+                            grp.exit_targets.insert(
+                                nb_id,
+                                ExitTarget {
+                                    location_name: nb.location_name.clone(),
+                                    region: nb.region.clone(),
+                                    z: nb.z,
+                                },
+                            );
+                        }
+                    }
+                }
             }
             grp.tiles.push(l.clone());
         }
@@ -576,6 +601,7 @@ impl WorldIndexCache {
                     mobs: Vec::new(),
                     tile_mobs: HashMap::new(),
                     tile_shops: HashMap::new(),
+                    exit_targets: HashMap::new(),
                     notable_drops: Vec::new(),
                     min_x: 0,
                     max_x: 0,

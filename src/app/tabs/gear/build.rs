@@ -60,17 +60,20 @@ impl BuildContext {
 pub(crate) fn classify_weapon_kind(base_name: &str) -> WeaponKind {
     let n = base_name.to_ascii_lowercase();
     let has = |keys: &[&str]| keys.iter().any(|k| n.contains(k));
-    if has(&["dagger", "knife", "fang", "dirk", "stiletto", "sai"]) {
+    if has(&["dagger", "knife", "fang", "dirk", "stiletto", "sai", "kris", "kukri", "shiv"]) {
         WeaponKind::Dagger
-    } else if has(&["sword", "blade", "katana", "rapier", "scimitar", "sabre"]) {
+    } else if has(&[
+        "sword", "blade", "katana", "rapier", "scimitar", "sabre", "saber", "claymore", "falchion",
+        "cutlass", "gladius", "estoc",
+    ]) {
         WeaponKind::Sword
-    } else if has(&["axe", "hatchet", "cleaver"]) {
+    } else if has(&["axe", "hatchet", "cleaver", "tomahawk"]) {
         WeaponKind::Axe
-    } else if has(&["spear", "halberd", "pike", "glaive", "trident", "lance"]) {
+    } else if has(&["spear", "halberd", "pike", "glaive", "trident", "lance", "partisan", "naginata"]) {
         WeaponKind::Spear
-    } else if has(&["mace", "hammer", "club", "flail", "stick", "lash"]) {
+    } else if has(&["mace", "hammer", "maul", "club", "flail", "stick", "lash", "morningstar", "cudgel"]) {
         WeaponKind::Mace
-    } else if has(&["staff", "wand", "scepter"]) {
+    } else if has(&["staff", "wand", "scepter", "sceptre", "rod"]) {
         WeaponKind::Staff
     } else {
         WeaponKind::Other
@@ -931,28 +934,27 @@ pub(super) fn evaluate_inventory_batch(
 
         if prefs.match_weapon_type && slot == EquipSlot::Weapon && any_weapon_pref {
             let wk = classify_weapon_kind(&item.base_name);
-            if let Some(w_idx) = wk.index() {
-                if !allowed_weapons[w_idx] {
-                    let expected = if let Some(cw) = prefs.custom_weapons {
-                        let names: Vec<&str> = WeaponKind::SELECTABLE
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, _)| cw[*i])
-                            .map(|(_, w)| w.singular())
-                            .collect();
-                        if names.is_empty() {
-                            "none".to_string()
-                        } else {
-                            names.join("/")
-                        }
+            let is_allowed = wk.index().map_or(false, |w_idx| allowed_weapons[w_idx]);
+            if !is_allowed {
+                let expected = if let Some(cw) = prefs.custom_weapons {
+                    let names: Vec<&str> = WeaponKind::SELECTABLE
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| cw[*i])
+                        .map(|(_, w)| w.singular())
+                        .collect();
+                    if names.is_empty() {
+                        "none".to_string()
                     } else {
-                        ctx.preferred_weapon_summary()
-                    };
-                    incompat_reason = Some(format!(
-                        "{} doesn't match {expected} build",
-                        wk.singular()
-                    ));
-                }
+                        names.join("/")
+                    }
+                } else {
+                    ctx.preferred_weapon_summary()
+                };
+                incompat_reason = Some(format!(
+                    "{} doesn't match {expected} build",
+                    wk.singular()
+                ));
             }
         }
 
@@ -1551,6 +1553,13 @@ mod tests {
                 stats: GearStats { base_min_dam: 120, base_max_dam: 180, ..Default::default() },
                 ..Default::default()
             },
+            InventoryItem {
+                item_type: 6,
+                base_name: "Fenix Wings".into(),
+                item_level: 340,
+                stats: GearStats { base_min_dam: 86, base_max_dam: 108, ..Default::default() },
+                ..Default::default()
+            },
         ];
 
         let mut ctx = BuildContext {
@@ -1574,6 +1583,7 @@ mod tests {
         let v0 = out[0].as_ref().unwrap();
         let v1 = out[1].as_ref().unwrap();
         let v2 = out[2].as_ref().unwrap();
+        let v3 = out[3].as_ref().unwrap();
 
         // Ring A (#1) -> Right Ring (weaker), Ring B (#2) -> Left Ring (stronger), both best-in-bag!
         assert_eq!(v0.target_slot_name, "Right Ring");
@@ -1581,7 +1591,8 @@ mod tests {
         assert_eq!(v1.target_slot_name, "Left Ring");
         assert!(v1.is_best_in_bag);
 
-        // Fenix Axe blocked by weapon lock
+        // Fenix Axe & Fenix Wings (WeaponKind::Other) both blocked by weapon lock
         assert!(matches!(v2.status, UpgradeStatus::Incompatible { .. }));
+        assert!(matches!(v3.status, UpgradeStatus::Incompatible { .. }));
     }
 }

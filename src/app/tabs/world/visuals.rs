@@ -4,7 +4,7 @@
 //! - Interactive `(x, y)` Territory Coordinate Map (`draw_territory_map`) with click-to-travel
 //! - Zero-symbol search bar, painted-chevron sort bar, filter chips, and typographic empty states
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Margin, Pos2, Rect, Response,
@@ -37,6 +37,8 @@ pub enum TileMarker {
     Arena,
     Board,
     Dump,
+    StairsUp,
+    StairsDown,
 }
 
 impl TileMarker {
@@ -65,31 +67,35 @@ impl TileMarker {
             return Some(Self::PlayerShop);
         }
         let lower = tile.location_name.trim().to_lowercase();
-        if lower.is_empty() {
-            return None;
+        if !lower.is_empty() {
+            if lower == "bank" || lower.ends_with(" bank") {
+                return Some(Self::Bank);
+            } else if lower.contains("alchemist") || lower.contains("laboratory") {
+                return Some(Self::Alchemist);
+            } else if lower == "tavern" || lower.ends_with(" tavern") || lower.ends_with(" bar") {
+                return Some(Self::Tavern);
+            } else if lower == "inn" || lower.ends_with(" inn") || lower.ends_with(" hotel") {
+                return Some(Self::Inn);
+            } else if lower == "guild" || lower.ends_with(" guild") {
+                return Some(Self::Guild);
+            } else if lower == "library" || lower.contains("scribe") {
+                return Some(Self::Library);
+            } else if lower.contains("shop") || lower.contains("store") {
+                return Some(Self::Shop);
+            } else if lower == "dump" || lower.ends_with(" dump") || lower.contains("trash") {
+                return Some(Self::Dump);
+            } else if lower.contains("stairway to heaven") || lower.contains("stairways to heaven") {
+                return Some(Self::Respawn);
+            } else if lower.starts_with("dock") {
+                return Some(Self::Dock);
+            } else if lower == "arena" {
+                return Some(Self::Arena);
+            }
         }
-        if lower == "bank" || lower.ends_with(" bank") {
-            Some(Self::Bank)
-        } else if lower.contains("alchemist") || lower.contains("laboratory") {
-            Some(Self::Alchemist)
-        } else if lower == "tavern" || lower.ends_with(" tavern") || lower.ends_with(" bar") {
-            Some(Self::Tavern)
-        } else if lower == "inn" || lower.ends_with(" inn") || lower.ends_with(" hotel") {
-            Some(Self::Inn)
-        } else if lower == "guild" || lower.ends_with(" guild") {
-            Some(Self::Guild)
-        } else if lower == "library" || lower.contains("scribe") {
-            Some(Self::Library)
-        } else if lower.contains("shop") || lower.contains("store") {
-            Some(Self::Shop)
-        } else if lower == "dump" || lower.ends_with(" dump") || lower.contains("trash") {
-            Some(Self::Dump)
-        } else if lower.contains("stairway to heaven") || lower.contains("stairways to heaven") {
-            Some(Self::Respawn)
-        } else if lower.starts_with("dock") {
-            Some(Self::Dock)
-        } else if lower == "arena" {
-            Some(Self::Arena)
+        if tile.exit_up > 0 {
+            Some(Self::StairsUp)
+        } else if tile.exit_down > 0 {
+            Some(Self::StairsDown)
         } else {
             None
         }
@@ -112,6 +118,8 @@ impl TileMarker {
             Self::Arena => icons::SWORD,
             Self::Board => icons::SIGNPOST,
             Self::Dump => icons::TRASH,
+            Self::StairsUp => icons::ARROW_UP,
+            Self::StairsDown => icons::ARROW_DOWN,
         }
     }
 
@@ -132,6 +140,8 @@ impl TileMarker {
             Self::Arena => "Arena",
             Self::Board => "Notice / Hall",
             Self::Dump => "Dump",
+            Self::StairsUp => "Stairs Up",
+            Self::StairsDown => "Stairs Down",
         }
     }
 
@@ -152,6 +162,8 @@ impl TileMarker {
             Self::Arena => RED,
             Self::Board => Color32::from_rgb(0xD6, 0xB4, 0x83),
             Self::Dump => TEXT_DIM,
+            Self::StairsUp => GREEN,
+            Self::StairsDown => Color32::from_rgb(0x4A, 0xDE, 0x80),
         }
     }
 }
@@ -389,6 +401,115 @@ pub fn draw_territory_level_bar(
     picked
 }
 
+/// Collect unique index pairs `(i, j)` of tiles on the same floor that are connected
+/// by an explicit cardinal exit (`exit_n`, `exit_s`, `exit_w`, `exit_e`).
+pub fn collect_corridor_pairs(tiles: &[&TrackedLocation]) -> Vec<(usize, usize)> {
+    let id_to_idx: HashMap<i32, usize> = tiles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.location_id, i))
+        .collect();
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    let mut pairs = Vec::new();
+    for (i, t) in tiles.iter().enumerate() {
+        for nb_id in [t.exit_n, t.exit_s, t.exit_w, t.exit_e] {
+            if nb_id <= 0 {
+                continue;
+            }
+            if let Some(&j) = id_to_idx.get(&nb_id) {
+                if i == j {
+                    continue;
+                }
+                let key = if i < j { (i, j) } else { (j, i) };
+                if seen.insert(key) {
+                    pairs.push(key);
+                }
+            }
+        }
+    }
+    pairs
+}
+
+fn format_exit_dest(territory: &UnifiedTerritory, target_id: i32) -> String {
+    if let Some(et) = territory.exit_targets.get(&target_id) {
+        if !et.region.eq_ignore_ascii_case(&territory.name) && !et.region.is_empty() {
+            if et.location_name.is_empty() {
+                format!("{} (#{target_id})", et.region)
+            } else {
+                format!("{} - {} (#{target_id})", et.location_name, et.region)
+            }
+        } else if !et.location_name.is_empty() {
+            format!("{} (L{}, #{target_id})", et.location_name, et.z)
+        } else {
+            format!("L{} (#{target_id})", et.z)
+        }
+    } else {
+        format!("#{target_id}")
+    }
+}
+
+/// Compute shortest walkable path (as indices into `tiles`) between `start_idx` and `goal_idx`
+/// using explicit cardinal exits (`exit_n`, `exit_s`, `exit_w`, `exit_e`).
+pub fn find_shortest_path(
+    tiles: &[&TrackedLocation],
+    start_idx: usize,
+    goal_idx: usize,
+) -> Option<Vec<usize>> {
+    if start_idx == goal_idx {
+        return Some(vec![start_idx]);
+    }
+    let id_to_idx: HashMap<i32, usize> = tiles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.location_id, i))
+        .collect();
+    let mut prev: HashMap<usize, usize> = HashMap::new();
+    let mut q = VecDeque::new();
+    prev.insert(start_idx, start_idx);
+    q.push_back(start_idx);
+
+    while let Some(u) = q.pop_front() {
+        let t = tiles[u];
+        for nb_id in [t.exit_n, t.exit_s, t.exit_w, t.exit_e] {
+            if nb_id <= 0 {
+                continue;
+            }
+            if let Some(&v) = id_to_idx.get(&nb_id) {
+                if !prev.contains_key(&v) {
+                    prev.insert(v, u);
+                    if v == goal_idx {
+                        let mut path = vec![goal_idx];
+                        let mut cur = goal_idx;
+                        while cur != start_idx {
+                            cur = prev[&cur];
+                            path.push(cur);
+                        }
+                        path.reverse();
+                        return Some(path);
+                    }
+                    q.push_back(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MapViewState {
+    zoom: f32,
+    pan: Vec2,
+}
+
+impl Default for MapViewState {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
 /// Interactive `(x, y)` Territory Coordinate Map painted directly from `TrackedLocation` coordinates.
 /// When `selected_z` is `Some(z)` and the territory has multiple floors, only tiles on floor `z`
 /// are displayed. Returns `Some((location_id, location_name))` when a tile is clicked in interactive mode.
@@ -403,7 +524,7 @@ pub fn draw_territory_map(
 ) -> Option<(i32, String)> {
     let p = ui.painter();
     let cr = CornerRadius::same(if interactive { 8 } else { 6 });
-    p.rect_filled(rect, cr, Color32::from_rgb(0x0B, 0x0D, 0x13));
+    p.rect_filled(rect, cr, Color32::from_rgb(0x0A, 0x0C, 0x12));
     p.rect_stroke(rect, cr, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
 
     let multi_level = territory.levels.len() > 1;
@@ -447,23 +568,106 @@ pub fn draw_territory_map(
         max_y = max_y.max(t.y);
     }
 
-    let pad = if interactive { 16.0 } else { 6.0 };
+    let pad = if interactive { 18.0 } else { 6.0 };
     let inner = rect.shrink(pad);
     let span_x = (max_x - min_x).max(0) as f32;
     let span_y = (max_y - min_y).max(0) as f32;
 
-    // Uniform 1:1 square scale centered inside `inner` so the map never squishes or stretches
-    let cell = if span_x == 0.0 && span_y == 0.0 {
+    // Base 1:1 square scale centered inside `inner` so the map never squishes or stretches
+    let base_cell = if span_x == 0.0 && span_y == 0.0 {
         inner.width().min(inner.height()) * 0.4
     } else {
         let sx = if span_x > 0.0 { inner.width() / span_x } else { inner.width() };
         let sy = if span_y > 0.0 { inner.height() / span_y } else { inner.height() };
         sx.min(sy)
     };
+
+    // Per-map zoom & pan state (interactive maps only)
+    let map_id = ui.id().with(("territory_map", &territory.name, active_z));
+    let mut view = if interactive {
+        ui.ctx()
+            .data_mut(|d| d.get_temp::<MapViewState>(map_id))
+            .unwrap_or_default()
+    } else {
+        MapViewState::default()
+    };
+
+    // Floating zoom controls rect in top-right corner of interactive map
+    let ctrl_w = 78.0_f32;
+    let ctrl_h = 20.0_f32;
+    let ctrl_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - ctrl_w - 6.0, rect.top() + 6.0),
+        Vec2::new(ctrl_w, ctrl_h),
+    );
+
+    let resp = if interactive {
+        Some(ui.interact(rect, map_id, Sense::click_and_drag()))
+    } else {
+        None
+    };
+
+    let mut ctrl_clicked = false;
+    if let Some(ref r) = resp {
+        // Mouse-wheel zoom centered on cursor (consume scroll delta so parent ScrollArea doesn't scroll)
+        if r.hovered() {
+            let scroll_y = ui.input_mut(|i| {
+                let sy = if i.raw_scroll_delta.y.abs() > 0.0 {
+                    i.raw_scroll_delta.y
+                } else {
+                    i.smooth_scroll_delta.y
+                };
+                if sy.abs() > 0.0 {
+                    i.raw_scroll_delta = Vec2::ZERO;
+                    i.smooth_scroll_delta = Vec2::ZERO;
+                }
+                sy
+            });
+            if scroll_y.abs() > 0.0 {
+                let old_zoom = view.zoom;
+                let factor = if scroll_y > 0.0 { 1.18 } else { 1.0 / 1.18 };
+                let new_zoom = (old_zoom * factor).clamp(0.8, 4.5);
+                if (new_zoom - old_zoom).abs() > 1e-4 {
+                    if let Some(hp) = r.hover_pos() {
+                        let rel = hp - inner.center() - view.pan;
+                        view.pan -= rel * (new_zoom / old_zoom - 1.0);
+                    }
+                    view.zoom = new_zoom;
+                    if (view.zoom - 1.0).abs() < 0.03 {
+                        view.zoom = 1.0;
+                    }
+                }
+            }
+        }
+        // Drag to pan
+        if r.dragged() {
+            view.pan += r.drag_delta();
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        // Handle clicks on floating zoom buttons (-, Fit/%, +)
+        if r.clicked() {
+            if let Some(pos) = r.interact_pointer_pos() {
+                if ctrl_rect.contains(pos) {
+                    ctrl_clicked = true;
+                    let third = ctrl_w / 3.0;
+                    let local_x = pos.x - ctrl_rect.left();
+                    if local_x < third {
+                        view.zoom = (view.zoom / 1.25).clamp(0.8, 4.5);
+                    } else if local_x < third * 2.0 {
+                        view = MapViewState::default();
+                    } else {
+                        view.zoom = (view.zoom * 1.25).clamp(0.8, 4.5);
+                    }
+                }
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(map_id, view));
+    }
+
+    let cell = base_cell * view.zoom;
     let map_w = span_x * cell;
     let map_h = span_y * cell;
-    let origin_x = inner.center().x - map_w * 0.5;
-    let origin_y = inner.center().y - map_h * 0.5;
+    let origin_x = inner.center().x - map_w * 0.5 + view.pan.x;
+    let origin_y = inner.center().y - map_h * 0.5 + view.pan.y;
 
     let to_screen = |x: i32, y: i32| -> Pos2 {
         Pos2::new(
@@ -497,9 +701,113 @@ pub fn draw_territory_map(
         }
     }
 
-    // Draw clean orthogonal N/S/E/W corridor lines only (zero diagonal spiderwebs)
-    if visible_tiles.len() <= 300 {
-        let link_col = Color32::from_rgba_unmultiplied(0x3E, 0x47, 0x5E, if interactive { 170 } else { 110 });
+    // Pitch-aware tile sizing: always preserve a clear dark wall gap between unconnected adjacent tiles.
+    let pitch = cell * (step as f32);
+    let tile_sz = if interactive {
+        let min_gap = if pitch >= 12.0 {
+            4.0
+        } else if pitch >= 7.0 {
+            2.5
+        } else {
+            1.2
+        };
+        (pitch * 0.68).min((pitch - min_gap).max(2.5)).clamp(3.0, 36.0)
+    } else {
+        (pitch * 0.60).min((pitch - 1.0).max(1.5)).clamp(2.0, 5.5)
+    };
+    let tile_cr = CornerRadius::same(if interactive { 3 } else { 1 });
+
+    // Clipped painter for zoomed/panned map content
+    let cp = ui.painter_at(rect.shrink(1.0));
+
+    // Unified high-contrast floor/corridor palette so walkable hallways fuse cleanly against dark walls
+    let floor_visited = Color32::from_rgb(0x58, 0x6B, 0x8C);
+    let floor_unvisited = Color32::from_rgb(0x35, 0x40, 0x56);
+
+    // Draw walkable corridors from real TDSLoc exits (or dimmed orthogonal fallback if exits not yet recorded)
+    let has_exit_data = visible_tiles.iter().any(|t| t.has_any_exit());
+    if has_exit_data {
+        let id_to_idx: HashMap<i32, usize> = visible_tiles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.location_id, i))
+            .collect();
+        let bridge_w = if interactive {
+            (tile_sz * 0.70).clamp(2.5, 24.0)
+        } else {
+            (tile_sz * 0.58).clamp(1.2, 3.4)
+        };
+        let half_b = bridge_w * 0.5;
+        let max_ortho_dist = step * 2;
+
+        // 1. Same-floor connected corridors
+        for (i, j) in collect_corridor_pairs(&visible_tiles) {
+            let a = visible_tiles[i];
+            let b = visible_tiles[j];
+            let pa = to_screen(a.x, a.y);
+            let pb = to_screen(b.x, b.y);
+            let both_visited = a.visits > 0 && b.visits > 0;
+            let col = if interactive {
+                if both_visited {
+                    floor_visited
+                } else {
+                    floor_unvisited
+                }
+            } else {
+                Color32::from_rgba_unmultiplied(0x58, 0x6B, 0x8C, 190)
+            };
+            let dx = (a.x - b.x).abs();
+            let dy = (a.y - b.y).abs();
+            if dx <= max_ortho_dist && dy == 0 {
+                let r = Rect::from_min_max(
+                    Pos2::new(pa.x.min(pb.x), pa.y - half_b),
+                    Pos2::new(pa.x.max(pb.x), pa.y + half_b),
+                );
+                cp.rect_filled(r, CornerRadius::ZERO, col);
+            } else if dy <= max_ortho_dist && dx == 0 {
+                let r = Rect::from_min_max(
+                    Pos2::new(pa.x - half_b, pa.y.min(pb.y)),
+                    Pos2::new(pa.x + half_b, pa.y.max(pb.y)),
+                );
+                cp.rect_filled(r, CornerRadius::ZERO, col);
+            } else if dx <= max_ortho_dist && dy <= max_ortho_dist {
+                cp.line_segment([pa, pb], Stroke::new((bridge_w * 0.6).max(1.2), col));
+            }
+        }
+
+        // 2. Cross-region / border cardinal exit stubs (interactive mode)
+        if interactive {
+            let stub_len = tile_sz * 0.5 + (pitch - tile_sz).clamp(3.0, 12.0) * 0.78;
+            let stub_col = tint(TEAL, 0.70);
+            for t in &visible_tiles {
+                let pa = to_screen(t.x, t.y);
+                for (nb_id, ddx, ddy) in [
+                    (t.exit_n, 0.0_f32, -1.0_f32),
+                    (t.exit_s, 0.0_f32, 1.0_f32),
+                    (t.exit_w, -1.0_f32, 0.0_f32),
+                    (t.exit_e, 1.0_f32, 0.0_f32),
+                ] {
+                    if nb_id > 0 && !id_to_idx.contains_key(&nb_id) {
+                        let end = Pos2::new(pa.x + ddx * stub_len, pa.y + ddy * stub_len);
+                        let r = if ddy == 0.0 {
+                            Rect::from_min_max(
+                                Pos2::new(pa.x.min(end.x), pa.y - half_b * 0.72),
+                                Pos2::new(pa.x.max(end.x), pa.y + half_b * 0.72),
+                            )
+                        } else {
+                            Rect::from_min_max(
+                                Pos2::new(pa.x - half_b * 0.72, pa.y.min(end.y)),
+                                Pos2::new(pa.x + half_b * 0.72, pa.y.max(end.y)),
+                            )
+                        };
+                        cp.rect_filled(r, CornerRadius::same(1), stub_col);
+                    }
+                }
+            }
+        }
+    } else if visible_tiles.len() <= 300 {
+        // Offline fallback before first attach populates exits
+        let link_col = Color32::from_rgba_unmultiplied(0x3E, 0x47, 0x5E, if interactive { 110 } else { 80 });
         for i in 0..visible_tiles.len() {
             let a = visible_tiles[i];
             let pa = to_screen(a.x, a.y);
@@ -508,29 +816,16 @@ pub fn draw_territory_map(
                 let dy = (a.y - b.y).abs();
                 if (dx == step && dy == 0) || (dy == step && dx == 0) {
                     let pb = to_screen(b.x, b.y);
-                    p.line_segment([pa, pb], Stroke::new(if interactive { 1.5_f32 } else { 1.0_f32 }, link_col));
+                    cp.line_segment([pa, pb], Stroke::new(if interactive { 1.5_f32 } else { 1.0_f32 }, link_col));
                 }
             }
         }
     }
 
-    let tile_sz = if interactive {
-        (cell * (step as f32) * 0.76).clamp(8.0, 20.0)
-    } else {
-        (cell * (step as f32) * 0.62).clamp(2.5, 5.5)
-    };
-    let tile_cr = CornerRadius::same(if interactive { 3 } else { 1 });
-
-    let resp = if interactive {
-        Some(ui.interact(
-            rect,
-            ui.id().with(("territory_map", &territory.name, active_z)),
-            Sense::click(),
-        ))
-    } else {
-        None
-    };
-    let hover_pos = resp.as_ref().and_then(|r| r.hover_pos());
+    let hover_pos = resp
+        .as_ref()
+        .and_then(|r| r.hover_pos())
+        .filter(|hp| !ctrl_rect.contains(*hp));
     let mut hovered_idx: Option<usize> = None;
 
     if let Some(hp) = hover_pos {
@@ -546,9 +841,14 @@ pub fn draw_territory_map(
         }
     }
 
+    let cur_idx = (current_loc_id > 0)
+        .then(|| visible_tiles.iter().position(|t| t.location_id == current_loc_id))
+        .flatten();
+
+    // Paint room tiles on top of corridor bridges
     for (idx, &t) in visible_tiles.iter().enumerate() {
         let pos = to_screen(t.x, t.y);
-        let is_cur = current_loc_id > 0 && t.location_id == current_loc_id;
+        let is_cur = cur_idx == Some(idx);
         let is_hl = highlight_tiles.contains(&t.location_id);
         let has_mobs = territory.tile_mobs.contains_key(&t.location_id);
         let has_shop = territory.tile_shops.contains_key(&t.location_id);
@@ -557,36 +857,45 @@ pub fn draw_territory_map(
         let visited = t.visits > 0;
 
         let sz = if is_cur || is_hl || is_hov {
-            tile_sz + 2.0
-        } else if interactive && marker.is_some() {
-            (tile_sz + 1.0).min(21.0)
+            tile_sz + 1.5
         } else {
             tile_sz
         };
         let tr = Rect::from_center_size(pos, Vec2::splat(sz));
 
+        // Base unified floor fill so corridors and rooms read as one continuous walkable surface
+        let base_fill = if is_cur {
+            mix(floor_visited, TEAL, 0.55)
+        } else if is_hl {
+            GOLD
+        } else if visited {
+            floor_visited
+        } else {
+            floor_unvisited
+        };
+
+        if is_cur || is_hl || is_hov {
+            let glow_col = if is_cur { TEAL } else if is_hl { GOLD } else { TEXT };
+            cp.rect_filled(tr.expand(2.5), CornerRadius::same(4), glow_col.gamma_multiply(0.28));
+        }
+
         if let Some(mk) = marker {
             let mcol = mk.color();
-            if is_cur {
-                p.rect_filled(tr.expand(2.5), CornerRadius::same(4), TEAL.gamma_multiply(0.32));
-            } else if is_hl || is_hov {
-                p.rect_filled(tr.expand(2.5), CornerRadius::same(4), mcol.gamma_multiply(0.30));
-            }
             if interactive && sz >= 10.0 {
                 let bg = if is_cur {
-                    mix(Color32::from_rgb(0x0D, 0x10, 0x18), TEAL, 0.28)
+                    mix(Color32::from_rgb(0x0D, 0x10, 0x18), TEAL, 0.35)
                 } else {
-                    mix(Color32::from_rgb(0x0D, 0x10, 0x18), mcol, 0.22)
+                    mix(base_fill, Color32::from_rgb(0x0D, 0x10, 0x18), 0.52)
                 };
-                p.rect_filled(tr, tile_cr, bg);
-                p.rect_stroke(
+                cp.rect_filled(tr, tile_cr, bg);
+                cp.rect_stroke(
                     tr,
                     tile_cr,
                     Stroke::new(if is_cur { 1.6_f32 } else { 1.2_f32 }, if is_cur { TEAL } else { mcol }),
                     StrokeKind::Inside,
                 );
-                let icon_sz = (sz * 0.72).clamp(8.5, 14.5);
-                p.text(
+                let icon_sz = (sz * 0.72).clamp(8.5, 18.0);
+                cp.text(
                     pos,
                     Align2::CENTER_CENTER,
                     mk.icon(),
@@ -594,33 +903,96 @@ pub fn draw_territory_map(
                     mcol,
                 );
             } else {
-                p.rect_filled(tr, tile_cr, if is_cur { TEAL } else { mcol });
+                cp.rect_filled(tr, tile_cr, if is_cur { TEAL } else { mcol });
             }
         } else {
-            let col = if is_cur {
-                TEAL
-            } else if is_hl {
-                GOLD
-            } else if has_mobs {
-                AMBER
-            } else if visited {
-                mix(BORDER_HI, BLUE, 0.45)
-            } else {
-                Color32::from_rgb(0x23, 0x28, 0x36)
-            };
+            cp.rect_filled(tr, tile_cr, base_fill);
 
-            if is_cur || is_hl || is_hov {
-                p.rect_filled(tr.expand(2.5), CornerRadius::same(4), col.gamma_multiply(0.28));
+            if is_cur {
+                cp.rect_stroke(tr, tile_cr, Stroke::new(1.6_f32, TEAL), StrokeKind::Inside);
+                if interactive && sz >= 8.0 {
+                    cp.circle_filled(pos, (sz * 0.24).clamp(2.2, 5.5), Color32::WHITE);
+                }
+            } else if has_mobs && !is_hl {
+                // Clean amber pip inside the room so mob spawns stay visible without breaking up corridors
+                if interactive && sz >= 7.0 {
+                    cp.circle_filled(pos, (sz * 0.22).clamp(2.0, 4.8), AMBER);
+                } else {
+                    cp.rect_filled(tr, tile_cr, mix(base_fill, AMBER, 0.55));
+                }
             }
-            p.rect_filled(tr, tile_cr, col);
         }
 
         if is_hov {
-            p.rect_stroke(
+            cp.rect_stroke(
                 tr.expand(1.0),
                 CornerRadius::same(4),
-                Stroke::new(1.3_f32, TEXT),
+                Stroke::new(1.4_f32, TEXT),
                 StrokeKind::Outside,
+            );
+        }
+    }
+
+    // Live shortest-path preview from current room to hovered room
+    let hover_path = if interactive && has_exit_data {
+        match (cur_idx, hovered_idx) {
+            (Some(s), Some(g)) if s != g => find_shortest_path(&visible_tiles, s, g),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(ref path) = hover_path {
+        let pts: Vec<Pos2> = path
+            .iter()
+            .map(|&i| to_screen(visible_tiles[i].x, visible_tiles[i].y))
+            .collect();
+        for w in pts.windows(2) {
+            cp.line_segment([w[0], w[1]], Stroke::new(5.0_f32, TEAL.gamma_multiply(0.28)));
+            cp.line_segment([w[0], w[1]], Stroke::new(2.4_f32, TEAL));
+        }
+        if let Some(&last) = pts.last() {
+            cp.circle_filled(last, 3.2, TEAL);
+        }
+    }
+
+    // Floating zoom controls (-, 100%/Fit, +) in top-right corner of interactive map
+    if interactive {
+        p.rect_filled(
+            ctrl_rect,
+            CornerRadius::same(5),
+            Color32::from_rgba_unmultiplied(0x11, 0x14, 0x1D, 225),
+        );
+        p.rect_stroke(
+            ctrl_rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0_f32, BORDER_HI),
+            StrokeKind::Inside,
+        );
+        let third = ctrl_w / 3.0;
+        let zoom_lbl = if (view.zoom - 1.0).abs() < 0.05 && view.pan.length_sq() < 4.0 {
+            "Fit".to_string()
+        } else {
+            format!("{}%", (view.zoom * 100.0).round() as i32)
+        };
+        let labels = ["-", zoom_lbl.as_str(), "+"];
+        let raw_hover = resp.as_ref().and_then(|r| r.hover_pos());
+        for (i, lbl) in labels.iter().enumerate() {
+            let cell_r = Rect::from_min_size(
+                Pos2::new(ctrl_rect.left() + third * i as f32, ctrl_rect.top()),
+                Vec2::new(third, ctrl_h),
+            );
+            let hov = raw_hover.map(|hp| cell_r.contains(hp)).unwrap_or(false);
+            if hov {
+                p.rect_filled(cell_r.shrink(1.5), CornerRadius::same(3), SURFACE_HI);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            p.text(
+                cell_r.center(),
+                Align2::CENTER_CENTER,
+                *lbl,
+                FontId::monospace(if i == 1 { 9.0 } else { 11.5 }),
+                if hov { TEXT } else { TEXT_DIM },
             );
         }
     }
@@ -629,7 +1001,9 @@ pub fn draw_territory_map(
         if let Some(r) = resp {
             if let Some(idx) = hovered_idx {
                 let t = visible_tiles[idx];
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if !r.dragged() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
                 let has_shop = territory.tile_shops.contains_key(&t.location_id);
                 let marker = TileMarker::classify(t, has_shop);
                 let mobs_here = territory
@@ -662,16 +1036,48 @@ pub fn draw_territory_map(
                         t.location_id, t.location_name, coords, t.visits
                     )
                 };
+                if let Some(ref path) = hover_path {
+                    let steps = path.len().saturating_sub(1);
+                    tip.push_str(&format!("\nWalkable path: {} step{}", steps, if steps == 1 { "" } else { "s" }));
+                }
                 if !shops_here.is_empty() {
                     tip.push_str(&format!("\nScanned shops: {shops_here}"));
                 }
                 if !mobs_here.is_empty() {
                     tip.push_str(&format!("\nMobs: {mobs_here}"));
                 }
-                tip.push_str("\nClick to travel here");
+                if t.has_any_exit() {
+                    let mut dirs = Vec::new();
+                    if t.exit_n > 0 { dirs.push("N"); }
+                    if t.exit_s > 0 { dirs.push("S"); }
+                    if t.exit_w > 0 { dirs.push("W"); }
+                    if t.exit_e > 0 { dirs.push("E"); }
+                    if t.exit_up > 0 { dirs.push("Up"); }
+                    if t.exit_down > 0 { dirs.push("Down"); }
+                    if !dirs.is_empty() {
+                        tip.push_str(&format!("\nExits: {}", dirs.join(", ")));
+                    }
+                    if t.exit_up > 0 {
+                        tip.push_str(&format!("\nUp: {}", format_exit_dest(territory, t.exit_up)));
+                    }
+                    if t.exit_down > 0 {
+                        tip.push_str(&format!("\nDown: {}", format_exit_dest(territory, t.exit_down)));
+                    }
+                    for (lbl, nb_id) in [
+                        ("North", t.exit_n),
+                        ("South", t.exit_s),
+                        ("West", t.exit_w),
+                        ("East", t.exit_e),
+                    ] {
+                        if nb_id > 0 && territory.exit_targets.contains_key(&nb_id) {
+                            tip.push_str(&format!("\n{lbl}: {}", format_exit_dest(territory, nb_id)));
+                        }
+                    }
+                }
+                tip.push_str("\nClick to travel  |  Scroll to zoom  |  Drag to pan");
                 r.clone().on_hover_text(tip);
 
-                if r.clicked() {
+                if r.clicked() && !ctrl_clicked {
                     return Some((t.location_id, t.location_name.clone()));
                 }
             }
@@ -851,5 +1257,51 @@ mod tests {
         assert_eq!(level_difficulty_color(60, Some(30)), AMBER);
         assert_eq!(level_difficulty_color(90, Some(30)), RED);
         assert_eq!(level_difficulty_color(30, None), GOLD);
+    }
+
+    #[test]
+    fn corridor_pairs_respect_walls_and_exits() {
+        // 2x2 grid: A(0,0) connects East to B(1,0) and South to C(0,1).
+        // D(1,1) is adjacent to both B and C, but has NO exit to B (wall between B and D)
+        // and only connects West to C.
+        let a = TrackedLocation {
+            location_id: 1,
+            x: 0,
+            y: 0,
+            exit_e: 2,
+            exit_s: 3,
+            ..Default::default()
+        };
+        let b = TrackedLocation {
+            location_id: 2,
+            x: 1,
+            y: 0,
+            exit_w: 1,
+            ..Default::default()
+        };
+        let c = TrackedLocation {
+            location_id: 3,
+            x: 0,
+            y: 1,
+            exit_n: 1,
+            exit_e: 4,
+            ..Default::default()
+        };
+        let d = TrackedLocation {
+            location_id: 4,
+            x: 1,
+            y: 1,
+            exit_w: 3,
+            exit_down: 99,
+            ..Default::default()
+        };
+        let tiles = vec![&a, &b, &c, &d];
+        let mut pairs = collect_corridor_pairs(&tiles);
+        pairs.sort();
+        // (0,1)=A-B, (0,2)=A-C, (2,3)=C-D; NO (1,3)=B-D because there is a wall!
+        assert_eq!(pairs, vec![(0, 1), (0, 2), (2, 3)]);
+        assert_eq!(TileMarker::classify(&d, false), Some(TileMarker::StairsDown));
+        // Shortest path from B(1) to D(3) must go around the wall: B -> A -> C -> D
+        assert_eq!(find_shortest_path(&tiles, 1, 3), Some(vec![1, 0, 2, 3]));
     }
 }

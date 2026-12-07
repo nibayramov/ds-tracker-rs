@@ -33,6 +33,12 @@ pub struct LocationInfo {
     pub kingdom: String,
     pub world: String,
     pub marker: i32,
+    pub exit_up: i32,
+    pub exit_down: i32,
+    pub exit_n: i32,
+    pub exit_s: i32,
+    pub exit_w: i32,
+    pub exit_e: i32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -811,6 +817,35 @@ impl DarkSwordsReader {
     /// Trigger DarkSwords' built-in Map navigator ("Travel to specified point") without
     /// requiring game focus or cursor movement.
     ///
+    /// If map auto-walk is currently active (`[TMapForm + 0x445] != 0`), stop it synchronously
+    /// via `TMapForm.OnKeyUp(VK_SPACE)` -> `TDSMap.StopMoving` without requiring focus.
+    /// Returns `true` if auto-walk was active and stopped.
+    pub fn stop_moving(&self) -> bool {
+        let Some(&map_form) = self.globals.get("TMapForm") else {
+            return false;
+        };
+        let is_moving = self
+            .read_mem(map_form + 0x445, 1)
+            .first()
+            .copied()
+            .unwrap_or(0)
+            != 0;
+        if !is_moving {
+            return false;
+        }
+        let map_hwnd = self.read_u32(map_form + 0x180) as usize as HWND;
+        if map_hwnd.is_null() {
+            return false;
+        }
+        const VK_SPACE: usize = 0x20;
+        let lparam_space_up: isize = 1 | (0x39 << 16) | (1 << 30) | (1 << 31);
+        unsafe {
+            SendMessageW(map_hwnd, WM_KEYUP, VK_SPACE, lparam_space_up);
+        }
+        true
+    }
+
+    /// Trigger in-game map auto-walk to `loc_id` without stealing focus or opening any menu.
     /// Sets `TMapForm.Edit1` text via `WM_SETTEXT`, then dispatches `WM_COMMAND` with the
     /// `FCommand` ID of `[TMapForm + 0x414]` (`TTntMenuItem`) to `TTntPopupList.FWindow`,
     /// which directly invokes `TTntMenuItem.Click` -> `TMapForm.MoveToLocation(loc_id, True)`.
@@ -829,7 +864,6 @@ impl DarkSwordsReader {
         if edit_ctrl == 0 || menu_item == 0 {
             return false;
         }
-        let map_hwnd = self.read_u32(map_form + 0x180) as usize as HWND;
         let edit_hwnd = self.read_u32(edit_ctrl + 0x180) as usize as HWND;
         let popup_hwnd = self.read_u32(popup_list + 0x10) as usize as HWND;
         let menu_cmd = self.read_u16(menu_item + 0x50) as usize;
@@ -843,20 +877,9 @@ impl DarkSwordsReader {
             .chain(std::iter::once(0))
             .collect();
         const WM_COMMAND: u32 = 0x0111;
-        const VK_SPACE: usize = 0x20;
-        let lparam_space_up: isize = 1 | (0x39 << 16) | (1 << 30) | (1 << 31);
-        let is_moving = self
-            .read_mem(map_form + 0x445, 1)
-            .first()
-            .copied()
-            .unwrap_or(0)
-            != 0;
+        // 0. If already auto-walking ([TMapForm + 0x445] != 0), stop the current route first.
+        self.stop_moving();
         unsafe {
-            // 0. If already auto-walking ([TMapForm + 0x445] != 0), stop the current route first.
-            //    TMapForm.OnKeyUp(VK_SPACE) calls TDSMap.StopMoving synchronously without checking focus.
-            if is_moving && !map_hwnd.is_null() {
-                SendMessageW(map_hwnd, WM_KEYUP, VK_SPACE, lparam_space_up);
-            }
             // 1. Put location ID into TMapForm.Edit1 (synchronous so `wide` stays valid)
             SendMessageW(edit_hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
             // 2. Post WM_COMMAND asynchronously to TTntPopupList.FWindow -> TTntMenuItem.Click ->
@@ -1972,6 +1995,12 @@ impl DarkSwordsReader {
             let x = i32::from_le_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]);
             let y = i32::from_le_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]);
             let z = i32::from_le_bytes([buf[0x2C], buf[0x2D], buf[0x2E], buf[0x2F]]);
+            let exit_up = i32::from_le_bytes([buf[0x30], buf[0x31], buf[0x32], buf[0x33]]);
+            let exit_down = i32::from_le_bytes([buf[0x34], buf[0x35], buf[0x36], buf[0x37]]);
+            let exit_n = i32::from_le_bytes([buf[0x38], buf[0x39], buf[0x3A], buf[0x3B]]);
+            let exit_s = i32::from_le_bytes([buf[0x3C], buf[0x3D], buf[0x3E], buf[0x3F]]);
+            let exit_w = i32::from_le_bytes([buf[0x40], buf[0x41], buf[0x42], buf[0x43]]);
+            let exit_e = i32::from_le_bytes([buf[0x44], buf[0x45], buf[0x46], buf[0x47]]);
             let marker = i32::from_le_bytes([buf[0x78], buf[0x79], buf[0x7A], buf[0x7B]]);
 
             let location_name = self.read_wstr(name_ptr).unwrap_or_default();
@@ -2010,6 +2039,12 @@ impl DarkSwordsReader {
                 kingdom,
                 world,
                 marker,
+                exit_up,
+                exit_down,
+                exit_n,
+                exit_s,
+                exit_w,
+                exit_e,
             });
         }
         out
@@ -2445,6 +2480,12 @@ impl DarkSwordsReader {
                     location.x = self.read_i32(ds_loc + 0x24);
                     location.y = self.read_i32(ds_loc + 0x28);
                     location.z = self.read_i32(ds_loc + 0x2C);
+                    location.exit_up = self.read_i32(ds_loc + 0x30);
+                    location.exit_down = self.read_i32(ds_loc + 0x34);
+                    location.exit_n = self.read_i32(ds_loc + 0x38);
+                    location.exit_s = self.read_i32(ds_loc + 0x3C);
+                    location.exit_w = self.read_i32(ds_loc + 0x40);
+                    location.exit_e = self.read_i32(ds_loc + 0x44);
                     location.marker = self.read_i32(ds_loc + 0x78);
                 }
                 if ds_reg != 0 {

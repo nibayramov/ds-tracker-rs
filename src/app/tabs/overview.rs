@@ -76,6 +76,7 @@ pub struct OverviewUiState {
     pub perf_metric: PerfMetric,
     pub time_window: TimeWindow,
     pub breakdown_mode: BreakdownMode,
+    pub map_height: f32,
 
     // Generation-keyed caches to avoid per-frame allocations & scans
     cached_bag_key: (u64, u64),
@@ -235,6 +236,7 @@ impl TrackerApp {
                                     Vec2::new(left_w, 0.0),
                                     Layout::top_down(Align::LEFT),
                                     |ui| {
+                                        ui.set_max_width(left_w);
                                         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                         render_location_card(
                                             ui,
@@ -251,6 +253,7 @@ impl TrackerApp {
                                     Vec2::new(right_w, 0.0),
                                     Layout::top_down(Align::LEFT),
                                     |ui| {
+                                        ui.set_max_width(right_w);
                                         ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                                         render_targets_card(
                                             ui,
@@ -1059,7 +1062,12 @@ fn render_location_card(
                 }
 
                 let map_w = ui.available_width().max(180.0);
-                let map_h = if wide { 196.0 } else { 176.0 };
+                let default_h = if wide { 216.0 } else { 184.0 };
+                let map_h = if overview_ui.map_height > 0.0 {
+                    overview_ui.map_height.clamp(120.0, 560.0)
+                } else {
+                    default_h
+                };
                 let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, map_h), Sense::hover());
                 if let Some((tid, tname)) = draw_territory_map(
                     ui,
@@ -1072,6 +1080,34 @@ fn render_location_card(
                 ) {
                     local_actions.push(UiAction::MoveTo(tid, format!("{tname} ({})", t.name)));
                 }
+
+                // Vertical drag-to-resize handle for the Overview map
+                let (grip_r, grip_resp) =
+                    ui.allocate_exact_size(Vec2::new(map_w, 9.0), Sense::click_and_drag());
+                if grip_resp.dragged() {
+                    let next = (map_h + grip_resp.drag_delta().y).clamp(120.0, 560.0);
+                    overview_ui.map_height = next;
+                }
+                if grip_resp.double_clicked() {
+                    overview_ui.map_height = 0.0;
+                }
+                let grip_active = grip_resp.hovered() || grip_resp.dragged();
+                if grip_active {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                }
+                let pill_r = Rect::from_center_size(grip_r.center(), Vec2::new(38.0, 3.0));
+                ui.painter().rect_filled(
+                    pill_r,
+                    CornerRadius::same(2),
+                    if grip_resp.dragged() {
+                        GOLD
+                    } else if grip_resp.hovered() {
+                        TEXT_DIM
+                    } else {
+                        BORDER_HI
+                    },
+                );
+                grip_resp.on_hover_text("Drag to resize map  |  Double-click to reset");
 
                 // Compact legend strip for current floor
                 let mut present_markers: BTreeSet<TileMarker> = BTreeSet::new();
@@ -1086,27 +1122,16 @@ fn render_location_card(
                 }
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
                     for (col, lbl) in [
                         (TEAL, "You"),
                         (AMBER, "Mob"),
                         (mix(BORDER_HI, BLUE, 0.45), "Tile"),
                     ] {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            dot(ui, col);
-                            label_nowrap(ui, small(lbl, TEXT_FAINT));
-                        });
+                        legend_dot(ui, col, lbl);
                     }
                     for mk in &present_markers {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.5;
-                            label_nowrap(
-                                ui,
-                                RichText::new(mk.icon()).size(11.0).color(mk.color()),
-                            );
-                            label_nowrap(ui, small(mk.label(), TEXT_FAINT));
-                        });
+                        legend_icon(ui, mk.icon(), mk.color(), mk.label());
                     }
                 });
             }

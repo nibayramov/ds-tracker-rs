@@ -111,6 +111,7 @@ pub fn install(app: &mut TrackerApp) {
             kingdom: "Sylvaran".into(),
             world: "Arkadia".into(),
             marker: 0,
+            ..Default::default()
         },
         stats,
         vitals: VitalsInfo {

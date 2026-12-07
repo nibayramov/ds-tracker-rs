@@ -464,7 +464,7 @@ impl TrackerApp {
 
                     // Legend strip
                     ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
                         let legend = [
                             (TEAL, "You"),
                             (AMBER, "Mob spawn"),
@@ -472,21 +472,10 @@ impl TrackerApp {
                             (mix(BORDER_HI, BLUE, 0.45), "Tile"),
                         ];
                         for (col, lbl) in legend {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                dot(ui, col);
-                                label_nowrap(ui, small(lbl, TEXT_FAINT));
-                            });
+                            legend_dot(ui, col, lbl);
                         }
                         for mk in &present_markers {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                label_nowrap(
-                                    ui,
-                                    RichText::new(mk.icon()).size(11.5).color(mk.color()),
-                                );
-                                label_nowrap(ui, small(mk.label(), TEXT_FAINT));
-                            });
+                            legend_icon(ui, mk.icon(), mk.color(), mk.label());
                         }
                     });
 

@@ -92,6 +92,19 @@ fn find_tracked_mission_mob_idx(
         .or_else(|| targets.iter().position(matches_tracked))
 }
 
+/// Decide whether auto-attack should fire on this tick for `entity_id`.
+/// Triggers immediately on room entry (`moved`) or whenever a new tracked mission mob appears
+/// in `TargetPanel` (e.g., when room targets finish loading a tick after `location_id` changed),
+/// and otherwise throttles repeated attacks on the same mob by `timer_due`.
+fn should_trigger_auto_attack(
+    moved: bool,
+    entity_id: i32,
+    last_entity_id: i32,
+    timer_due: bool,
+) -> bool {
+    moved || entity_id != last_entity_id || timer_due
+}
+
 /// Build a status-bar event (free fn so it can be assigned while other fields are borrowed).
 pub(crate) fn ev(kind: EventKind, text: impl Into<String>) -> Option<AppEvent> {
     Some(AppEvent {
@@ -236,6 +249,9 @@ impl TrackerApp {
                     if moved || snap.targets.is_empty() || self.selected_target >= snap.targets.len() {
                         self.selected_target = 0;
                     }
+                    if moved {
+                        self.last_auto_attack_entity_id = 0;
+                    }
 
                     // Resolve the preferred mob target index (selected target if it is a mob,
                     // otherwise the first mob in the room).
@@ -246,22 +262,32 @@ impl TrackerApp {
                         .map(|_| self.selected_target)
                         .or_else(|| snap.targets.iter().position(|t| t.is_mob));
 
-                    if self.auto_num0 {
-                        let timer_due = self.last_num0.elapsed()
-                            >= Duration::from_millis(self.auto_num0_ms);
-                        if (moved || timer_due) && !snap.dblclick_attack_blocked {
-                            let mission_mob_idx = find_tracked_mission_mob_idx(
-                                &snap.targets,
-                                &snap.quests,
-                                self.selected_target,
-                            );
-                            if let Some(idx) = mission_mob_idx {
+                    if self.auto_num0 && !snap.dblclick_attack_blocked {
+                        let mission_mob_idx = find_tracked_mission_mob_idx(
+                            &snap.targets,
+                            &snap.quests,
+                            self.selected_target,
+                        );
+                        if let Some(idx) = mission_mob_idx {
+                            let entity_id = snap.targets[idx].entity_id;
+                            let timer_due = self.last_num0.elapsed()
+                                >= Duration::from_millis(self.auto_num0_ms);
+                            if should_trigger_auto_attack(
+                                moved,
+                                entity_id,
+                                self.last_auto_attack_entity_id,
+                                timer_due,
+                            ) {
                                 self.selected_target = idx;
+                                r.stop_moving();
                                 if r.signal_target(idx) {
                                     self.num0_count += 1;
                                     self.last_num0 = Instant::now();
+                                    self.last_auto_attack_entity_id = entity_id;
                                 }
                             }
+                        } else {
+                            self.last_auto_attack_entity_id = 0;
                         }
                     }
 
@@ -1092,6 +1118,7 @@ mod branch_tests {
             visits,
             last_seen: 0,
             marker: 0,
+            ..Default::default()
         }
     }
 
@@ -1171,5 +1198,18 @@ mod branch_tests {
         // When no tracked mission mob is in the room, returns None
         let other_targets = vec![targets[0].clone(), targets[2].clone()];
         assert_eq!(find_tracked_mission_mob_idx(&other_targets, &quests, 0), None);
+    }
+
+    #[test]
+    fn auto_attack_triggers_immediately_for_new_mob_after_room_load() {
+        // Tick 1: moved=true, TargetPanel still empty -> last_entity_id reset to 0.
+        // Tick 2: moved=false, TargetPanel populated with entity -42, timer_due=false -> must fire immediately.
+        assert!(should_trigger_auto_attack(false, -42, 0, false));
+        // Tick 3: same mob -42 still present, timer_due=false -> throttled.
+        assert!(!should_trigger_auto_attack(false, -42, -42, false));
+        // Tick 4: same mob -42, timer_due=true -> fires again.
+        assert!(should_trigger_auto_attack(false, -42, -42, true));
+        // Tick 5: different tracked mob -43 appears, timer_due=false -> fires immediately.
+        assert!(should_trigger_auto_attack(false, -43, -42, false));
     }
 }

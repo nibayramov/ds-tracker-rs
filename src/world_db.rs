@@ -6,7 +6,7 @@ use rusqlite::params;
 use crate::db::TrackerDb;
 use crate::reader::{KnownDrop, LocationInfo, TargetInfo};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TrackedLocation {
     pub location_id: i32,
     pub location_name: String,
@@ -19,6 +19,23 @@ pub struct TrackedLocation {
     pub visits: u32,
     pub last_seen: u64,
     pub marker: i32,
+    pub exit_up: i32,
+    pub exit_down: i32,
+    pub exit_n: i32,
+    pub exit_s: i32,
+    pub exit_w: i32,
+    pub exit_e: i32,
+}
+
+impl TrackedLocation {
+    pub fn has_any_exit(&self) -> bool {
+        self.exit_up != 0
+            || self.exit_down != 0
+            || self.exit_n != 0
+            || self.exit_s != 0
+            || self.exit_w != 0
+            || self.exit_e != 0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -96,7 +113,8 @@ impl WorldDb {
     fn load_all(&mut self) {
         self.db.with_conn(|conn| {
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker
+                "SELECT location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker,
+                        exit_up, exit_down, exit_n, exit_s, exit_w, exit_e
                  FROM locations",
             ) {
                 if let Ok(rows) = stmt.query_map([], |row| {
@@ -112,6 +130,12 @@ impl WorldDb {
                         visits: row.get::<_, i64>(8)? as u32,
                         last_seen: row.get::<_, i64>(9)? as u64,
                         marker: row.get::<_, i32>(10).unwrap_or(0),
+                        exit_up: row.get::<_, i32>(11).unwrap_or(0),
+                        exit_down: row.get::<_, i32>(12).unwrap_or(0),
+                        exit_n: row.get::<_, i32>(13).unwrap_or(0),
+                        exit_s: row.get::<_, i32>(14).unwrap_or(0),
+                        exit_w: row.get::<_, i32>(15).unwrap_or(0),
+                        exit_e: row.get::<_, i32>(16).unwrap_or(0),
                     })
                 }) {
                     for loc in rows.flatten() {
@@ -170,8 +194,9 @@ impl WorldDb {
         self.db.with_conn(|conn| {
             let _ = conn.execute(
                 "INSERT INTO locations
-                 (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker,
+                  exit_up, exit_down, exit_n, exit_s, exit_w, exit_e)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT(location_id) DO UPDATE SET
                     location_name = excluded.location_name,
                     x = excluded.x,
@@ -182,7 +207,13 @@ impl WorldDb {
                     world = excluded.world,
                     visits = excluded.visits,
                     last_seen = excluded.last_seen,
-                    marker = excluded.marker",
+                    marker = excluded.marker,
+                    exit_up = excluded.exit_up,
+                    exit_down = excluded.exit_down,
+                    exit_n = excluded.exit_n,
+                    exit_s = excluded.exit_s,
+                    exit_w = excluded.exit_w,
+                    exit_e = excluded.exit_e",
                 params![
                     l.location_id,
                     l.location_name,
@@ -195,6 +226,12 @@ impl WorldDb {
                     l.visits as i64,
                     l.last_seen as i64,
                     l.marker,
+                    l.exit_up,
+                    l.exit_down,
+                    l.exit_n,
+                    l.exit_s,
+                    l.exit_w,
+                    l.exit_e,
                 ],
             );
         });
@@ -208,8 +245,9 @@ impl WorldDb {
             {
                 let Ok(mut stmt) = tx.prepare(
                     "INSERT INTO locations
-                     (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker,
+                      exit_up, exit_down, exit_n, exit_s, exit_w, exit_e)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                      ON CONFLICT(location_id) DO UPDATE SET
                         location_name = excluded.location_name,
                         x = excluded.x,
@@ -220,7 +258,13 @@ impl WorldDb {
                         world = excluded.world,
                         visits = excluded.visits,
                         last_seen = excluded.last_seen,
-                        marker = excluded.marker",
+                        marker = excluded.marker,
+                        exit_up = excluded.exit_up,
+                        exit_down = excluded.exit_down,
+                        exit_n = excluded.exit_n,
+                        exit_s = excluded.exit_s,
+                        exit_w = excluded.exit_w,
+                        exit_e = excluded.exit_e",
                 ) else {
                     return;
                 };
@@ -238,6 +282,12 @@ impl WorldDb {
                             l.visits as i64,
                             l.last_seen as i64,
                             l.marker,
+                            l.exit_up,
+                            l.exit_down,
+                            l.exit_n,
+                            l.exit_s,
+                            l.exit_w,
+                            l.exit_e,
                         ]);
                     }
                 }
@@ -397,6 +447,17 @@ impl WorldDb {
                         e.marker = t.marker;
                         touched = true;
                     }
+                    if (e.exit_up, e.exit_down, e.exit_n, e.exit_s, e.exit_w, e.exit_e)
+                        != (t.exit_up, t.exit_down, t.exit_n, t.exit_s, t.exit_w, t.exit_e)
+                    {
+                        e.exit_up = t.exit_up;
+                        e.exit_down = t.exit_down;
+                        e.exit_n = t.exit_n;
+                        e.exit_s = t.exit_s;
+                        e.exit_w = t.exit_w;
+                        e.exit_e = t.exit_e;
+                        touched = true;
+                    }
                     if e.location_name.is_empty() && !t.location_name.is_empty() {
                         e.location_name = t.location_name.clone();
                         touched = true;
@@ -432,6 +493,12 @@ impl WorldDb {
                             visits: 0,
                             last_seen: 0,
                             marker: t.marker,
+                            exit_up: t.exit_up,
+                            exit_down: t.exit_down,
+                            exit_n: t.exit_n,
+                            exit_s: t.exit_s,
+                            exit_w: t.exit_w,
+                            exit_e: t.exit_e,
                         },
                     );
                     changed_ids.push(t.location_id);
@@ -463,6 +530,20 @@ impl WorldDb {
                 if loc.marker != 0 {
                     e.marker = loc.marker;
                 }
+                if loc.exit_up != 0
+                    || loc.exit_down != 0
+                    || loc.exit_n != 0
+                    || loc.exit_s != 0
+                    || loc.exit_w != 0
+                    || loc.exit_e != 0
+                {
+                    e.exit_up = loc.exit_up;
+                    e.exit_down = loc.exit_down;
+                    e.exit_n = loc.exit_n;
+                    e.exit_s = loc.exit_s;
+                    e.exit_w = loc.exit_w;
+                    e.exit_e = loc.exit_e;
+                }
             }
             None => {
                 self.locations.insert(
@@ -479,6 +560,12 @@ impl WorldDb {
                         visits: 1,
                         last_seen: ts,
                         marker: loc.marker,
+                        exit_up: loc.exit_up,
+                        exit_down: loc.exit_down,
+                        exit_n: loc.exit_n,
+                        exit_s: loc.exit_s,
+                        exit_w: loc.exit_w,
+                        exit_e: loc.exit_e,
                     },
                 );
             }
@@ -690,5 +777,39 @@ impl WorldDb {
             set.insert(key);
         }
         set.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ingest_map_tiles_persists_six_way_exits() {
+        let db = TrackerDb::open_in_memory();
+        let mut world = WorldDb::load(db.clone());
+        let tile = LocationInfo {
+            location_id: 23760,
+            location_name: "Catacombs".into(),
+            x: 10,
+            y: 48,
+            z: -1,
+            region: "Abandoned Catacombs".into(),
+            exit_up: 23451,
+            exit_n: 23761,
+            exit_s: 23775,
+            ..Default::default()
+        };
+        world.ingest_map_tiles(&[tile]);
+
+        let reloaded = WorldDb::load(db);
+        let loc = reloaded.locations.get(&23760).expect("persisted tile");
+        assert_eq!(loc.exit_up, 23451);
+        assert_eq!(loc.exit_down, 0);
+        assert_eq!(loc.exit_n, 23761);
+        assert_eq!(loc.exit_s, 23775);
+        assert_eq!(loc.exit_w, 0);
+        assert_eq!(loc.exit_e, 0);
+        assert!(loc.has_any_exit());
     }
 }

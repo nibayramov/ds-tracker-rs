@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::bestiary::mob_variant_key;
 use crate::world_db::strip_mob_flags;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -56,7 +56,13 @@ CREATE TABLE IF NOT EXISTS locations (
     world         TEXT    NOT NULL DEFAULT '',
     visits        INTEGER NOT NULL DEFAULT 1,
     last_seen     INTEGER NOT NULL DEFAULT 0,
-    marker        INTEGER NOT NULL DEFAULT 0
+    marker        INTEGER NOT NULL DEFAULT 0,
+    exit_up       INTEGER NOT NULL DEFAULT 0,
+    exit_down     INTEGER NOT NULL DEFAULT 0,
+    exit_n        INTEGER NOT NULL DEFAULT 0,
+    exit_s        INTEGER NOT NULL DEFAULT 0,
+    exit_w        INTEGER NOT NULL DEFAULT 0,
+    exit_e        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS mobs (
@@ -557,6 +563,14 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             "ALTER TABLE locations ADD COLUMN z INTEGER NOT NULL DEFAULT 0",
             [],
         );
+    }
+    if ver < 5 {
+        for col in ["exit_up", "exit_down", "exit_n", "exit_s", "exit_w", "exit_e"] {
+            let _ = conn.execute(
+                &format!("ALTER TABLE locations ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"),
+                [],
+            );
+        }
     }
     if ver < SCHEMA_VERSION {
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;

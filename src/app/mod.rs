@@ -48,6 +48,7 @@ pub struct TrackerApp {
     auto_num0_ms: u64,
     last_num0: Instant,
     num0_count: u64,
+    last_auto_attack_entity_id: i32,
     numpad_enabled: bool,
     selected_target: usize,   // 0-based index
     num_was_down: [bool; 10], // Num 0..Num 9
@@ -186,6 +187,7 @@ impl TrackerApp {
             auto_num0_ms: 600,
             last_num0: Instant::now() - Duration::from_secs(10),
             num0_count: 0,
+            last_auto_attack_entity_id: 0,
             numpad_enabled: true,
             selected_target: 0,
             num_was_down: [false; 10],
@@ -412,7 +414,12 @@ impl TrackerApp {
 
 impl eframe::App for TrackerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.demo && self.last_poll.elapsed() >= Duration::from_millis(self.poll_ms) {
+        let effective_poll_ms = if self.auto_num0 {
+            self.poll_ms.min(40)
+        } else {
+            self.poll_ms
+        };
+        if !self.demo && self.last_poll.elapsed() >= Duration::from_millis(effective_poll_ms) {
             self.poll();
         }
         // Background jobs are collected every frame, regardless of the visible tab.
@@ -423,7 +430,7 @@ impl eframe::App for TrackerApp {
         self.item_icons.poll(ctx);
         self.mob_avatars.poll(ctx);
         self.register_live_mob_portraits(ctx);
-        let repaint_ms = if self.demo { 1000 } else { self.poll_ms };
+        let repaint_ms = if self.demo { 1000 } else { effective_poll_ms };
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 
         self.handle_shortcuts(ctx);
