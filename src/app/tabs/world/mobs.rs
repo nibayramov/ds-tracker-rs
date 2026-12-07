@@ -730,6 +730,7 @@ impl TrackerApp {
                                     live.current_loc_id,
                                     spawn_z,
                                     Some(&mob.name),
+                                    &live.active_path,
                                     true,
                                 ) {
                                     self.pending.push(UiAction::MoveTo(tid, tname));

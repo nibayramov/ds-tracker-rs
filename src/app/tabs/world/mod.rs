@@ -48,6 +48,7 @@ pub(super) struct LiveWorldCtx {
     pub player_level: Option<i32>,
     pub current_region: String,
     pub current_loc_id: i32,
+    pub active_path: Vec<i32>,
     pub room_mob_keys: HashSet<String>,
 }
 
@@ -71,6 +72,7 @@ impl LiveWorldCtx {
                 player_level: None,
                 current_region: String::new(),
                 current_loc_id: 0,
+                active_path: Vec::new(),
                 room_mob_keys: HashSet::new(),
             };
         };
@@ -84,6 +86,7 @@ impl LiveWorldCtx {
             player_level: (s.level > 0).then_some(s.level),
             current_region: s.location.region.clone(),
             current_loc_id: s.location.location_id,
+            active_path: s.active_path.clone(),
             room_mob_keys,
         }
     }

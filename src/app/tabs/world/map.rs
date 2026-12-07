@@ -536,6 +536,7 @@ pub fn draw_territory_map(
     current_loc_id: i32,
     selected_z: Option<i32>,
     highlight_mob_name: Option<&str>,
+    active_path: &[i32],
     interactive: bool,
 ) -> Option<(i32, String)> {
     let p = ui.painter();
@@ -1043,7 +1044,59 @@ pub fn draw_territory_map(
         }
     }
 
-    // ── Layer 5: Shortest-Path Route Preview ────────────────────────────────
+    // ── Layer 5: Active Game Auto-Walk Path & Hover Route Preview ───────────
+    let mut path_intersects = false;
+    if active_path.len() >= 2 {
+        let vis_pos: HashMap<i32, Pos2> = visible_tiles
+            .iter()
+            .map(|t| (t.location_id, to_screen(t.x, t.y)))
+            .collect();
+        path_intersects = active_path.iter().any(|lid| vis_pos.contains_key(lid));
+        let goal_id = *active_path.last().unwrap();
+
+        // Connecting segments for consecutive path tiles on this floor
+        let glow_w = if interactive { 5.5_f32 } else { 2.4_f32 };
+        let line_w = if interactive { 2.2_f32 } else { 1.2_f32 };
+        for w in active_path.windows(2) {
+            if let (Some(&a), Some(&b)) = (vis_pos.get(&w[0]), vis_pos.get(&w[1])) {
+                cp.line_segment([a, b], Stroke::new(glow_w, RED.gamma_multiply(0.28)));
+                cp.line_segment([a, b], Stroke::new(line_w, RED.gamma_multiply(0.92)));
+            }
+        }
+
+        // Red path beads on remaining tiles (skipping index 0, the player's current tile)
+        let bead_r = if interactive {
+            (tile_sz * 0.23).clamp(2.6, 5.4)
+        } else {
+            (tile_sz * 0.34).clamp(1.3, 2.4)
+        };
+        for &lid in active_path.iter().skip(1) {
+            let Some(&pt) = vis_pos.get(&lid) else {
+                continue;
+            };
+            if lid == goal_id && interactive {
+                let ring_r = (tile_sz * 0.38).clamp(4.4, 8.8);
+                cp.circle_stroke(pt, ring_r, Stroke::new(1.8_f32, GOLD));
+                cp.circle_filled(pt, bead_r + 0.6, RED);
+                cp.circle_filled(
+                    Pos2::new(pt.x - bead_r * 0.3, pt.y - bead_r * 0.3),
+                    (bead_r * 0.32).max(0.9),
+                    Color32::from_rgba_premultiplied(255, 220, 220, 210),
+                );
+            } else if interactive {
+                cp.circle_filled(pt, bead_r + 1.0, Color32::from_rgba_premultiplied(12, 6, 8, 200));
+                cp.circle_filled(pt, bead_r, RED);
+                cp.circle_filled(
+                    Pos2::new(pt.x - bead_r * 0.3, pt.y - bead_r * 0.3),
+                    (bead_r * 0.3).max(0.8),
+                    Color32::from_rgba_premultiplied(255, 210, 210, 190),
+                );
+            } else {
+                cp.circle_filled(pt, bead_r, RED);
+            }
+        }
+    }
+
     let hover_path = if interactive && has_exit_data {
         match (cur_idx, hovered_idx) {
             (Some(s), Some(g)) if s != g => find_shortest_path(&visible_tiles, s, g),
@@ -1111,6 +1164,25 @@ pub fn draw_territory_map(
                 )
             } else {
                 format!("{}  #{}", t.location_name, t.location_id)
+            }
+        } else if path_intersects {
+            let rem = active_path.len() - 1;
+            let dest_id = *active_path.last().unwrap();
+            if let Some(z) = active_z {
+                format!(
+                    "L{}  -  Path: {} {} -> #{}",
+                    z,
+                    rem,
+                    if rem == 1 { "step" } else { "steps" },
+                    dest_id
+                )
+            } else {
+                format!(
+                    "Path: {} {} -> #{}",
+                    rem,
+                    if rem == 1 { "step" } else { "steps" },
+                    dest_id
+                )
             }
         } else if let Some(z) = active_z {
             format!("L{}  -  {} tiles", z, visible_tiles.len())

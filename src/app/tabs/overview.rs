@@ -1088,6 +1088,7 @@ fn render_location_card(
                     loc.location_id,
                     Some(selected_z),
                     None,
+                    &snap.active_path,
                     true,
                 ) {
                     local_actions.push(UiAction::MoveTo(tid, format!("{tname} ({})", t.name)));

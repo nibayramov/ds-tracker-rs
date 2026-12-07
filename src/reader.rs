@@ -584,6 +584,11 @@ pub struct GameSnapshot {
     pub bank_gold: u64,
     pub currencies: Vec<(String, u64)>,
     pub location: LocationInfo,
+    /// Remaining location IDs along the game's active map path (starting at current tile),
+    /// matching `TDSLoc.IsOnActivePath` (`TDSMap + 0x55` active flag, `+0x5C` generation,
+    /// `+0x64` current step, `+0x68` total steps; `TDSLoc + 0xC8` in-path byte,
+    /// `+0xCC` increasing step index, `+0xD0` visited generation, `+0x48..+0x5F` 6 neighbors).
+    pub active_path: Vec<i32>,
     pub stats: StatsInfo,
     pub vitals: VitalsInfo,
     pub affects: Vec<ActiveAffect>,
@@ -1152,6 +1157,11 @@ impl DarkSwordsReader {
         } else {
             0
         }
+    }
+
+    fn read_u8(&self, addr: u32) -> u8 {
+        let d = self.read_mem(addr, 1);
+        d.first().copied().unwrap_or(0)
     }
 
     fn read_u32(&self, addr: u32) -> u32 {
@@ -2532,8 +2542,9 @@ impl DarkSwordsReader {
             }
         }
 
-        // Location
+        // Location + active auto-walk path
         let mut location = LocationInfo::default();
+        let mut active_path = Vec::new();
         if let Some(&ds_map) = self.globals.get("TDSMap") {
             let cur_loc = self.read_u32(ds_map + 0x18);
             if cur_loc != 0 {
@@ -2553,6 +2564,48 @@ impl DarkSwordsReader {
                     location.exit_w = self.read_i32(ds_loc + 0x40);
                     location.exit_e = self.read_i32(ds_loc + 0x44);
                     location.marker = self.read_i32(ds_loc + 0x78);
+
+                    // Read the game's active red-dot map path using the exact predicate from
+                    // `TDSLoc.IsOnActivePath` (`0x0074FE2C`):
+                    //   byte[TDSMap + 0x55] != 0
+                    //   && byte[loc + 0xC8] != 0
+                    //   && i32[loc + 0xD0] == i32[TDSMap + 0x5C] (path generation)
+                    //   && i32[loc + 0xCC] > i32[TDSMap + 0x64]  (increasing step index)
+                    let path_active = self.read_u8(ds_map + 0x55) != 0;
+                    if path_active {
+                        let path_gen = self.read_i32(ds_map + 0x5C);
+                        let map_cur_step = self.read_i32(ds_map + 0x64);
+                        let total_steps = self.read_i32(ds_map + 0x68);
+                        active_path = trace_active_path(
+                            ds_loc,
+                            path_active,
+                            path_gen,
+                            map_cur_step,
+                            total_steps,
+                            |ptr| {
+                                let lid = self.read_i32(ptr + 0x04);
+                                let in_path = self.read_u8(ptr + 0xC8) != 0;
+                                let step_index = self.read_i32(ptr + 0xCC);
+                                let visited_gen = self.read_i32(ptr + 0xD0);
+                                let raw_nbrs = self.read_mem(ptr + 0x48, 24);
+                                let mut neighbors = [0u32; 6];
+                                if raw_nbrs.len() == 24 {
+                                    for (i, chunk) in raw_nbrs.chunks_exact(4).enumerate() {
+                                        neighbors[i] = u32::from_le_bytes([
+                                            chunk[0], chunk[1], chunk[2], chunk[3],
+                                        ]);
+                                    }
+                                }
+                                Some(PathNode {
+                                    location_id: lid,
+                                    in_path,
+                                    step_index,
+                                    visited_gen,
+                                    neighbors,
+                                })
+                            },
+                        );
+                    }
                 }
                 if ds_reg != 0 {
                     location.region_id = self.read_i32(ds_reg + 0x04);
@@ -2835,6 +2888,7 @@ impl DarkSwordsReader {
             bank_gold,
             currencies,
             location,
+            active_path,
             stats: StatsInfo {
                 con: con_row,
                 str_stat: str_row,
@@ -2862,6 +2916,92 @@ impl DarkSwordsReader {
             dblclick_attack_blocked,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PathNode {
+    location_id: i32,
+    in_path: bool,
+    step_index: i32,
+    visited_gen: i32,
+    neighbors: [u32; 6],
+}
+
+/// Trace the remaining active map path starting at `start_ptr` using the exact
+/// `DarkSwords.exe` `TDSLoc.IsOnActivePath` semantics (`step_index` increases
+/// from `cur_step + 1` up to `total_steps`, gated by `path_active` and `path_gen`).
+fn trace_active_path<F>(
+    start_ptr: u32,
+    path_active: bool,
+    path_gen: i32,
+    map_cur_step: i32,
+    total_steps: i32,
+    mut read_node: F,
+) -> Vec<i32>
+where
+    F: FnMut(u32) -> Option<PathNode>,
+{
+    if !path_active || start_ptr <= 0x10000 || total_steps <= 0 {
+        return Vec::new();
+    }
+    let Some(start) = read_node(start_ptr) else {
+        return Vec::new();
+    };
+    if start.location_id <= 0 {
+        return Vec::new();
+    }
+
+    // Handle the brief race where cur_loc has already stepped forward before TDSMap+0x64 updates.
+    let mut cur_step = if start.visited_gen == path_gen {
+        start.step_index.max(map_cur_step)
+    } else {
+        map_cur_step
+    };
+    if cur_step >= total_steps {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(start_ptr);
+    out.push(start.location_id);
+
+    let mut cur_neighbors = start.neighbors;
+    const MAX_PATH_STEPS: usize = 2048;
+
+    while cur_step < total_steps && out.len() < MAX_PATH_STEPS {
+        let next_step = cur_step + 1;
+        let mut found: Option<(u32, PathNode)> = None;
+        for &np in &cur_neighbors {
+            if np <= 0x10000 || seen.contains(&np) {
+                continue;
+            }
+            if let Some(node) = read_node(np) {
+                if node.in_path
+                    && node.visited_gen == path_gen
+                    && node.step_index == next_step
+                    && node.location_id > 0
+                {
+                    found = Some((np, node));
+                    break;
+                }
+            }
+        }
+        match found {
+            Some((np, node)) => {
+                seen.insert(np);
+                out.push(node.location_id);
+                cur_neighbors = node.neighbors;
+                cur_step = next_step;
+            }
+            None => break,
+        }
+    }
+
+    if out.len() < 2 {
+        out.clear();
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2931,5 +3071,80 @@ mod tests {
             "PlayerX loots the corpse of Centaur and picks Fenix Mantle."
         )
         .is_none());
+    }
+
+    #[test]
+    fn trace_active_path_follows_increasing_steps_and_respects_gen() {
+        let mut nodes: HashMap<u32, PathNode> = HashMap::new();
+        // Path: 0x20000 (id=10, step=0, in_path=false) -> 0x20001 (id=11, step=1)
+        //    -> 0x20002 (id=12, step=2) -> 0x20003 (id=13, step=3)
+        // Stale neighbor 0x20009 (id=99, step=1, in_path=true, gen=2) should be ignored.
+        nodes.insert(
+            0x20000,
+            PathNode {
+                location_id: 10,
+                in_path: false,
+                step_index: 0,
+                visited_gen: 4,
+                neighbors: [0, 0, 0x20009, 0x20001, 0, 0],
+            },
+        );
+        nodes.insert(
+            0x20009,
+            PathNode {
+                location_id: 99,
+                in_path: true,
+                step_index: 1,
+                visited_gen: 2, // stale generation
+                neighbors: [0; 6],
+            },
+        );
+        nodes.insert(
+            0x20001,
+            PathNode {
+                location_id: 11,
+                in_path: true,
+                step_index: 1,
+                visited_gen: 4,
+                neighbors: [0, 0, 0x20000, 0x20002, 0, 0],
+            },
+        );
+        nodes.insert(
+            0x20002,
+            PathNode {
+                location_id: 12,
+                in_path: true,
+                step_index: 2,
+                visited_gen: 4,
+                neighbors: [0, 0, 0x20001, 0x20003, 0, 0],
+            },
+        );
+        nodes.insert(
+            0x20003,
+            PathNode {
+                location_id: 13,
+                in_path: true,
+                step_index: 3,
+                visited_gen: 4,
+                neighbors: [0, 0, 0x20002, 0, 0, 0],
+            },
+        );
+
+        let read = |p: u32| nodes.get(&p).copied();
+
+        // Full path from start
+        assert_eq!(
+            trace_active_path(0x20000, true, 4, 0, 3, read),
+            vec![10, 11, 12, 13]
+        );
+        // Mid-walk (at step 1)
+        assert_eq!(
+            trace_active_path(0x20001, true, 4, 1, 3, read),
+            vec![11, 12, 13]
+        );
+        // Arrived at destination (step 3 of 3)
+        assert!(trace_active_path(0x20003, true, 4, 3, 3, read).is_empty());
+        // Inactive path flag clears everything
+        assert!(trace_active_path(0x20000, false, 4, 0, 3, read).is_empty());
     }
 }

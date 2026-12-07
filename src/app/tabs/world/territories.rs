@@ -249,7 +249,16 @@ impl TrackerApp {
             .copied()
             .filter(|z| grp.levels.contains(z))
             .or_else(|| Some(grp.default_level(live.current_loc_id)));
-        draw_territory_map(ui, mini_rect, &grp, live.current_loc_id, thumb_z, None, false);
+        draw_territory_map(
+            ui,
+            mini_rect,
+            &grp,
+            live.current_loc_id,
+            thumb_z,
+            None,
+            &live.active_path,
+            false,
+        );
 
         // Right: Overlapping resident mob portraits (up to 4)
         let portrait_count = grp.mobs.len().min(4);
@@ -442,6 +451,7 @@ impl TrackerApp {
                         live.current_loc_id,
                         Some(selected_z),
                         self.world_hovered_territory_mob.as_deref(),
+                        &live.active_path,
                         true,
                     ) {
                         self.pending.push(UiAction::MoveTo(tid, tname));

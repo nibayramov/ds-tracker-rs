@@ -100,6 +100,7 @@ pub fn install(app: &mut TrackerApp) {
             ("Ruby".into(), 420),
             ("Sapphire".into(), 1_000),
         ],
+        active_path: Vec::new(),
         location: LocationInfo {
             location_id: 2417,
             location_name: "Whispering Glade".into(),
