@@ -19,7 +19,7 @@ use crate::bestiary::{BestiaryDb, BestiarySyncMsg};
 use crate::db::{CachedGuild, TrackerDb};
 use crate::prices::PriceDb;
 use crate::reader::{
-    BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, ShopSnapshot,
+    BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, MoveDirection, ShopSnapshot,
 };
 use crate::ui::theme;
 use crate::web_market::{self, WebListing};
@@ -299,16 +299,40 @@ impl TrackerApp {
             Key::Num5,
             Key::Num6,
         ];
+        let mut move_dirs: Vec<MoveDirection> = Vec::new();
+        let wants_kb = ctx.wants_keyboard_input();
         ctx.input(|i| {
-            if !i.modifiers.command {
+            if i.modifiers.command {
+                for (k, tab) in keys.iter().zip(ActiveTab::ALL) {
+                    if i.key_pressed(*k) {
+                        self.active_tab = tab;
+                    }
+                }
                 return;
             }
-            for (k, tab) in keys.iter().zip(ActiveTab::ALL) {
-                if i.key_pressed(*k) {
-                    self.active_tab = tab;
+            if !wants_kb && !i.modifiers.any() {
+                let arrows = [
+                    (Key::ArrowUp, MoveDirection::Forward),
+                    (Key::ArrowDown, MoveDirection::Back),
+                    (Key::ArrowLeft, MoveDirection::Left),
+                    (Key::ArrowRight, MoveDirection::Right),
+                    (Key::PageUp, MoveDirection::Up),
+                    (Key::PageDown, MoveDirection::Down),
+                ];
+                for (k, dir) in arrows {
+                    if i.key_pressed(k) {
+                        move_dirs.push(dir);
+                    }
                 }
             }
         });
+        if !move_dirs.is_empty() {
+            if let Some(reader) = &self.reader {
+                for dir in move_dirs {
+                    reader.signal_move(dir);
+                }
+            }
+        }
     }
 
     fn process_actions(&mut self, ctx: &egui::Context) {

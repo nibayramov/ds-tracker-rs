@@ -665,6 +665,16 @@ impl Drop for DarkSwordsReader {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveDirection {
+    Forward,
+    Back,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 impl DarkSwordsReader {
     pub fn attach(pid: u32) -> Result<Self, String> {
         let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
@@ -818,6 +828,37 @@ impl DarkSwordsReader {
         let lparam = ((cy as u32 & 0xFFFF) << 16 | (cx as u32 & 0xFFFF)) as isize;
         unsafe {
             PostMessageW(target_hwnd, WM_LBUTTONDBLCLK, 0, lparam);
+        }
+        true
+    }
+
+    /// Forward a directional movement key (`ArrowUp/Down/Left/Right`, `PageUp/PageDown`)
+    /// directly to `TMainForm`'s `HWND` (`[TMainForm + 0x180]`) without stealing focus.
+    ///
+    /// Intended to be called while the user is physically pressing the key in `ds-tracker-rs`
+    /// so `TMainForm.FormKeyDown`'s key-state check succeeds and dispatches `MoveForward`/etc.
+    pub fn signal_move(&self, dir: MoveDirection) -> bool {
+        let Some(&main_form) = self.globals.get("TMainForm") else {
+            return false;
+        };
+        let main_hwnd = self.read_u32(main_form + 0x180) as usize as HWND;
+        if main_hwnd.is_null() {
+            return false;
+        }
+        let (vk, scan): (usize, isize) = match dir {
+            MoveDirection::Forward => (0x26, 0x48), // VK_UP
+            MoveDirection::Back => (0x28, 0x50),    // VK_DOWN
+            MoveDirection::Left => (0x25, 0x4B),    // VK_LEFT
+            MoveDirection::Right => (0x27, 0x4D),   // VK_RIGHT
+            MoveDirection::Up => (0x21, 0x49),      // VK_PRIOR (PageUp)
+            MoveDirection::Down => (0x22, 0x51),    // VK_NEXT  (PageDown)
+        };
+        let ext: isize = 1 << 24;
+        let lparam_down: isize = 1 | (scan << 16) | ext;
+        let lparam_up: isize = 1 | (scan << 16) | ext | (1 << 30) | (1 << 31);
+        unsafe {
+            PostMessageW(main_hwnd, WM_KEYDOWN, vk, lparam_down);
+            PostMessageW(main_hwnd, WM_KEYUP, vk, lparam_up);
         }
         true
     }
