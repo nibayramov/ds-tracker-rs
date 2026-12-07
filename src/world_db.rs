@@ -539,6 +539,56 @@ impl WorldDb {
         }
     }
 
+    /// Look up a known human-readable name for `item_id` from recorded drops or bestiary DB.
+    pub fn resolve_item_name(&self, item_id: i32) -> Option<String> {
+        if item_id <= 0 {
+            return None;
+        }
+        for d in self.drops.values() {
+            if d.item_id == item_id
+                && !d.item_name.is_empty()
+                && !d.item_name.starts_with("Item #")
+            {
+                return Some(d.item_name.clone());
+            }
+        }
+        let mut found = None;
+        self.db.with_conn(|conn| {
+            if let Ok(name) = conn.query_row(
+                "SELECT item_name FROM bestiary_drops WHERE item_id = ?1 AND item_name != '' AND item_name NOT LIKE 'Item #%' LIMIT 1",
+                rusqlite::params![item_id],
+                |row| row.get::<_, String>(0),
+            ) {
+                found = Some(name);
+            }
+        });
+        found
+    }
+
+    /// Look up a known `item_id` for a human-readable `item_name` from recorded drops or bestiary DB.
+    pub fn resolve_item_id_by_name(&self, item_name: &str) -> Option<i32> {
+        let needle = item_name.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        for d in self.drops.values() {
+            if d.item_id > 0 && d.item_name.eq_ignore_ascii_case(needle) {
+                return Some(d.item_id);
+            }
+        }
+        let mut found = None;
+        self.db.with_conn(|conn| {
+            if let Ok(id) = conn.query_row(
+                "SELECT item_id FROM bestiary_drops WHERE LOWER(item_name) = LOWER(?1) AND item_id > 0 LIMIT 1",
+                rusqlite::params![needle],
+                |row| row.get::<_, i32>(0),
+            ) {
+                found = Some(id);
+            }
+        });
+        found
+    }
+
     pub fn record_live_drop(
         &mut self,
         mob_name: &str,
@@ -551,6 +601,14 @@ impl WorldDb {
         if clean_mob.is_empty() || item_id <= 0 || item_name.is_empty() || qty_gained == 0 {
             return;
         }
+        let resolved_name = if item_name.starts_with("Item #") {
+            match self.resolve_item_name(item_id) {
+                Some(name) => name,
+                None => return, // Never persist unresolved placeholder names
+            }
+        } else {
+            item_name.to_string()
+        };
         let ts = now_secs();
         let key = (clean_mob.clone(), item_id);
         match self.drops.get_mut(&key) {
@@ -558,6 +616,9 @@ impl WorldDb {
                 d.count = d.count.saturating_add(qty_gained);
                 d.source = "Live".into();
                 d.last_seen = ts;
+                if d.item_name.starts_with("Item #") {
+                    d.item_name = resolved_name;
+                }
                 if d.region.is_empty() && !region.is_empty() {
                     d.region = region.to_string();
                 }
@@ -568,7 +629,7 @@ impl WorldDb {
                     DropRecord {
                         mob_name: clean_mob,
                         item_id,
-                        item_name: item_name.to_string(),
+                        item_name: resolved_name,
                         region: region.to_string(),
                         craft_use: String::new(),
                         count: qty_gained,

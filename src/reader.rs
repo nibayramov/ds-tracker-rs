@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -15,13 +15,10 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, SendMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTEXT,
+    PostMessageW, SendMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_SETTEXT,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -207,6 +204,53 @@ pub struct GuildInfo {
     pub level: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GuildKind {
+    #[default]
+    Regular,
+    Cult,
+    Order,
+}
+
+impl GuildKind {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            GuildKind::Regular => 0,
+            GuildKind::Cult => 1,
+            GuildKind::Order => 3,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => GuildKind::Cult,
+            3 => GuildKind::Order,
+            _ => GuildKind::Regular,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GuildKind::Regular => "Guild",
+            GuildKind::Cult => "Cult",
+            GuildKind::Order => "Order",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GuildTreeNode {
+    pub id: i32,
+    pub name: String,
+    pub level: i32,
+    pub parent_id: Option<i32>,
+    pub sort_order: i32,
+    pub kind: GuildKind,
+    pub htreeitem: u32,
+    /// 15 per-level bonus descriptions (Lv 1..15) if loaded in memory by the client.
+    pub level_descs: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SkillInfo {
     pub name: String,
@@ -216,6 +260,7 @@ pub struct SkillInfo {
 #[derive(Clone, Debug, Default)]
 pub struct TargetInfo {
     pub index: usize,
+    pub entity_id: i32,
     pub is_mob: bool,
     pub level: i32,
     pub label: String,
@@ -249,6 +294,96 @@ pub struct ShopSnapshot {
     pub shop_id: String,
     pub shop_name: String,
     pub items: Vec<ShopItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatLootEvent {
+    pub mob_name: String,
+    pub base_name: String,
+    pub raw_name: String,
+    pub qty: u32,
+}
+
+/// Parse a DarkSwords chat log line for corpse-loot item drops:
+/// `"You loot the corpse of <Mob> and pick <Item>[ (N)| xN]."`
+///
+/// Ignores currency pickups (`"13524 gold"`, `"2 platinum"`, etc.), ground pickups
+/// (`"You pick up Mandrake Root."`), crop gathering (`"You gather some crops of ..."`),
+/// and other players' corpse loots (`"<Player> loots the corpse of ..."`).
+pub fn parse_corpse_loot_line(line: &str) -> Option<ChatLootEvent> {
+    let s = line.trim();
+    let rest = s.strip_prefix("You loot the corpse of ")?;
+    let (mob_raw, item_part) = rest.split_once(" and pick ")?;
+    let mob_name = mob_raw.trim();
+    if mob_name.is_empty() {
+        return None;
+    }
+    let item_clean = item_part.trim().trim_end_matches('.').trim();
+    if item_clean.is_empty() {
+        return None;
+    }
+
+    // Ignore currency drops like "13524 gold", "2 platinum", "5 palladium"
+    if let Some((first, tail)) = item_clean.split_once(' ') {
+        if !first.is_empty() && first.chars().all(|c| c.is_ascii_digit()) {
+            let unit = tail.trim().to_ascii_lowercase();
+            if matches!(
+                unit.as_str(),
+                "gold" | "platinum" | "palladium" | "silver" | "copper" | "coins"
+            ) {
+                return None;
+            }
+        }
+    }
+
+    // Parse optional trailing stack count: " (3)", " (x3)", " x3"
+    // (Never strip "[340]" which is an item-level tag on scaled gear.)
+    let (raw_without_qty, qty) = split_loot_qty(item_clean);
+    let raw_name = raw_without_qty.trim();
+    if raw_name.is_empty() {
+        return None;
+    }
+    let (base_name, _, _) = split_gear_name(raw_name);
+    if base_name.is_empty() {
+        return None;
+    }
+    Some(ChatLootEvent {
+        mob_name: mob_name.to_string(),
+        base_name,
+        raw_name: raw_name.to_string(),
+        qty,
+    })
+}
+
+fn split_loot_qty(s: &str) -> (&str, u32) {
+    // Pattern 1: "... (3)" or "... (x3)" or "... (X3)"
+    if let Some(open) = s.rfind(" (") {
+        if s.ends_with(')') {
+            let inner = &s[open + 2..s.len() - 1];
+            let num_str = inner.strip_prefix(['x', 'X']).unwrap_or(inner);
+            if !num_str.is_empty() && num_str.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(n) = num_str.parse::<u32>() {
+                    if n > 0 {
+                        return (&s[..open], n);
+                    }
+                }
+            }
+        }
+    }
+    // Pattern 2: "... x3" or "... X3"
+    if let Some(pos) = s.rfind(' ') {
+        let tok = &s[pos + 1..];
+        if let Some(num_str) = tok.strip_prefix(['x', 'X']) {
+            if !num_str.is_empty() && num_str.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(n) = num_str.parse::<u32>() {
+                    if n > 0 {
+                        return (&s[..pos], n);
+                    }
+                }
+            }
+        }
+    }
+    (s, 1)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -335,11 +470,14 @@ pub struct GameSnapshot {
     pub vitals: VitalsInfo,
     pub affects: Vec<ActiveAffect>,
     pub guilds: Vec<GuildInfo>,
+    pub guild_tree: Vec<GuildTreeNode>,
     pub skills: Vec<SkillInfo>,
     pub spells: Vec<SkillInfo>,
     pub gear: Vec<GearItem>,
     pub target_hwnd: u32,
     pub targets: Vec<TargetInfo>,
+    pub selected_entity_id: i32,
+    pub dblclick_attack_blocked: bool,
 }
 
 fn slot_name_and_order(x: i32, y: i32) -> (u8, String) {
@@ -491,61 +629,9 @@ pub fn is_process_foreground(pid: u32) -> bool {
     }
 }
 
-/// Inject a real Numpad 0 keypress via SendInput (only when DarkSwords is the foreground window).
-/// DarkSwords' TMainForm.FormKeyDown checks GetKeyState(), which ignores PostMessageW.
-pub fn send_key_num0(pid: u32) -> bool {
-    if !is_process_foreground(pid) {
-        return false;
-    }
-    let inputs = [
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: 0x60,   // VK_NUMPAD0
-                    wScan: 0x52, // Numpad 0 hardware scan code
-                    dwFlags: 0,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: 0x60,
-                    wScan: 0x52,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
-    ];
-    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) == 2 }
-}
-
 /// Returns true while the given Windows virtual key code is currently held down.
 pub fn is_vk_down(vk: i32) -> bool {
     unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
-}
-
-/// Send mouse-move + click directly to a target's (x, y) inside TargetPanel's HWND.
-pub fn click_target(hwnd_u32: u32, x: i32, y: i32) -> bool {
-    if hwnd_u32 == 0 {
-        return false;
-    }
-    let hwnd = hwnd_u32 as usize as HWND;
-    let lparam = ((y as u32 & 0xFFFF) << 16 | (x as u32 & 0xFFFF)) as isize;
-    unsafe {
-        PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam);
-        PostMessageW(hwnd, WM_LBUTTONDOWN, 1, lparam);
-        PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
-        PostMessageW(hwnd, WM_LBUTTONDBLCLK, 1, lparam);
-        PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
-    }
-    true
 }
 
 struct CachedSlotImage {
@@ -565,6 +651,8 @@ pub struct DarkSwordsReader {
     gear_image_cache: RefCell<HashMap<i32, CachedSlotImage>>,
     mob_image_cache: RefCell<HashMap<String, CachedSlotImage>>,
     last_inv_sig: RefCell<u64>,
+    chat_seeded: Cell<bool>,
+    last_chat_run_ptr: Cell<u32>,
 }
 
 impl Drop for DarkSwordsReader {
@@ -593,11 +681,15 @@ impl DarkSwordsReader {
             gear_image_cache: RefCell::new(HashMap::new()),
             mob_image_cache: RefCell::new(HashMap::new()),
             last_inv_sig: RefCell::new(0),
+            chat_seeded: Cell::new(false),
+            last_chat_run_ptr: Cell::new(0),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
             return Err("Attached to DarkSwords.exe, but TMainForm not found yet (game still loading?).".into());
         }
+        // Seed chat log cursor to current tail so pre-existing history is not replayed as new drops
+        let _ = reader.poll_new_chat_loots();
         Ok(reader)
     }
 
@@ -663,6 +755,89 @@ impl DarkSwordsReader {
             PostMessageW(popup_hwnd, WM_COMMAND, menu_cmd, 0);
         }
         true
+    }
+
+    /// Silently select a guild node in `TGuildTreeForm`'s `TTntTreeView` via `TVM_SELECTITEM`
+    /// so `DarkSwords.exe` fetches its 15 per-level descriptions from the server into
+    /// `TGuildInfo + 0x10..+0x48` without stealing window focus or beeping.
+    pub fn select_guild_tree_item(&self, htreeitem: u32) -> bool {
+        if htreeitem == 0 {
+            return false;
+        }
+        let guild_form = match self.globals.get("TGuildTreeForm").copied() {
+            Some(p) if p != 0 => p,
+            _ => return false,
+        };
+        let tree_view = self.read_u32(guild_form + 0x2FC);
+        if tree_view == 0 {
+            return false;
+        }
+        let tree_hwnd = self.read_u32(tree_view + 0x180) as HWND;
+        if tree_hwnd.is_null() {
+            return false;
+        }
+        const TVM_SELECTITEM: u32 = 0x110B;
+        const TVGN_CARET: usize = 9;
+        unsafe {
+            PostMessageW(tree_hwnd, TVM_SELECTITEM, TVGN_CARET, htreeitem as isize);
+        }
+        true
+    }
+
+    /// Select (and, when in-game AGR / `dsButton18` is off, immediately attack) the
+    /// `target_index`-th entry in `TargetPanel` without requiring game focus or cursor movement.
+    ///
+    /// Unlike `TdsContainerPanel.MouseDown` (`WM_LBUTTONDOWN`), `WMLButtonDblClk` (`0x0203`)
+    /// does not check `GetCursorPos()`: it reads `(x, y)` directly from `lParam`, resolves the
+    /// item via `ItemAtPos` against `[TdsPlayerItem + 0x1C..+0x2C]`, calls `SetSelected(item)`,
+    /// and invokes `TMainForm.TargetPanelDblClick` -> `AttackAction.Execute()` for mobs when
+    /// `[dsButton18 + 0x22A] == 0`.
+    pub fn signal_target(&self, target_index: usize) -> bool {
+        let Some(&main_form) = self.globals.get("TMainForm") else {
+            return false;
+        };
+        let target_panel = self.read_u32(main_form + 0x5D8);
+        if target_panel == 0 {
+            return false;
+        }
+        let target_hwnd = self.read_u32(target_panel + 0x180) as usize as HWND;
+        let tlist = self.read_u32(target_panel + 0x228);
+        if target_hwnd.is_null() || tlist == 0 {
+            return false;
+        }
+        let flist = self.read_u32(tlist + 4);
+        let fcount = self.read_u32(tlist + 8) as usize;
+        if target_index >= fcount || fcount > 50 || flist == 0 {
+            return false;
+        }
+        let item_ptr = self.read_u32(flist + (target_index as u32) * 4);
+        if item_ptr == 0 {
+            return false;
+        }
+        let (cx, cy) = self.read_target_hit_center(item_ptr);
+        let lparam = ((cy as u32 & 0xFFFF) << 16 | (cx as u32 & 0xFFFF)) as isize;
+        unsafe {
+            PostMessageW(target_hwnd, WM_LBUTTONDBLCLK, 0, lparam);
+        }
+        true
+    }
+
+    /// Read the hit-test center of a `TdsPlayerItem` using `[item + 0x1C..+0x2C]` (`TRect` checked
+    /// by `TdsContainerPanel.ItemAtPos`), falling back to `(x + w/2, y + h/2)` at `+0x0C..+0x18`.
+    fn read_target_hit_center(&self, item_ptr: u32) -> (i32, i32) {
+        let left = self.read_i32(item_ptr + 0x1C);
+        let top = self.read_i32(item_ptr + 0x20);
+        let right = self.read_i32(item_ptr + 0x24);
+        let bottom = self.read_i32(item_ptr + 0x28);
+        if right > left && bottom > top {
+            ((left + right) / 2, (top + bottom) / 2)
+        } else {
+            let x = self.read_i32(item_ptr + 0x0C);
+            let y = self.read_i32(item_ptr + 0x10);
+            let w = self.read_i32(item_ptr + 0x14).max(20);
+            let h = self.read_i32(item_ptr + 0x18).max(20);
+            (x + w / 2, y + h / 2)
+        }
     }
 
     fn read_mem(&self, addr: u32, size: usize) -> Vec<u8> {
@@ -1322,6 +1497,91 @@ impl DarkSwordsReader {
         Some(inv)
     }
 
+    /// Read newly appended `TdsChatRun` entries from `TMainForm + 0x0888 (TdsChatView)`
+    /// -> `+0x218 (TList)` -> `run + 0x14 (WideString)` and return parsed corpse-loot drops.
+    ///
+    /// On the first call after attach, seeds `last_chat_run_ptr` to the current tail and
+    /// returns an empty list so old chat history is never replayed.
+    pub fn poll_new_chat_loots(&self) -> Vec<ChatLootEvent> {
+        let mut out = Vec::new();
+        let Some(&main_form) = self.globals.get("TMainForm") else {
+            return out;
+        };
+        let chat_view = self.read_u32(main_form + 0x0888);
+        if chat_view < 0x10000 {
+            return out;
+        }
+        let runs_list = self.read_u32(chat_view + 0x218);
+        if runs_list < 0x10000 {
+            return out;
+        }
+        let flist = self.read_u32(runs_list + 4);
+        let fcount = self.read_u32(runs_list + 8) as usize;
+        if flist < 0x10000 || fcount == 0 || fcount > 4096 {
+            if !self.chat_seeded.get() {
+                self.chat_seeded.set(true);
+            }
+            return out;
+        }
+
+        let raw = self.read_mem(flist, fcount * 4);
+        let actual_count = raw.len() / 4;
+        if actual_count == 0 {
+            return out;
+        }
+        let ptr_at = |i: usize| -> u32 {
+            let o = i * 4;
+            u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]])
+        };
+        let tail_ptr = ptr_at(actual_count - 1);
+
+        if !self.chat_seeded.get() {
+            self.chat_seeded.set(true);
+            self.last_chat_run_ptr.set(tail_ptr);
+            return out;
+        }
+
+        let prev_ptr = self.last_chat_run_ptr.get();
+        if tail_ptr == prev_ptr {
+            return out;
+        }
+
+        let start_idx = if prev_ptr == 0 {
+            0
+        } else {
+            // Scan backwards since prev_ptr is almost always near the tail
+            let mut found = None;
+            for i in (0..actual_count).rev() {
+                if ptr_at(i) == prev_ptr {
+                    found = Some(i + 1);
+                    break;
+                }
+            }
+            // If chat rolled over completely (>500 runs between polls), only inspect the
+            // most recent tail window rather than replaying the whole buffer.
+            found.unwrap_or_else(|| actual_count.saturating_sub(20))
+        };
+
+        self.last_chat_run_ptr.set(tail_ptr);
+
+        for i in start_idx..actual_count {
+            let run_ptr = ptr_at(i);
+            if run_ptr < 0x10000 {
+                continue;
+            }
+            let text_ptr = self.read_u32(run_ptr + 0x14);
+            if text_ptr < 0x10000 {
+                continue;
+            }
+            if let Some(line) = self.read_wstr(text_ptr) {
+                if let Some(ev) = parse_corpse_loot_line(&line) {
+                    out.push(ev);
+                }
+            }
+        }
+        out
+    }
+
     /// Parse built-in "Dropped by: Mob (Region), ..." lines from TItemList.
     pub fn read_known_drops(&self) -> Vec<KnownDrop> {
         let mut out = Vec::new();
@@ -1906,8 +2166,9 @@ impl DarkSwordsReader {
             }
         }
 
-        // Learned Guilds
+        // Learned Guilds + full TGuildTreeForm hierarchy
         let mut guilds = Vec::new();
+        let mut guild_tree = Vec::new();
         if let Some(&guild_form) = self.globals.get("TGuildTreeForm") {
             let id_list = self.read_u32(guild_form + 0x330);
             if id_list != 0 {
@@ -1915,18 +2176,75 @@ impl DarkSwordsReader {
                 let fcount = self.read_u32(id_list + 8) as usize;
                 if fcount > 0 && fcount < 250 {
                     let raw = self.read_mem(flist, fcount * 4);
+                    let mut ptrs = Vec::with_capacity(fcount);
+                    let mut ptr_to_id: HashMap<u32, i32> = HashMap::with_capacity(fcount);
                     for chunk in raw.chunks_exact(4) {
                         let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        let glvl = self.read_i32(p + 0x4C);
-                        if glvl > 0 && glvl <= 30 {
-                            if let Some(gname) = self.read_wstr(self.read_u32(p + 0x54)) {
-                                guilds.push(GuildInfo {
-                                    name: gname,
-                                    level: glvl,
-                                });
-                            }
+                        if p != 0 {
+                            let gid = self.read_i32(p + 0x04);
+                            ptrs.push((p, gid));
+                            ptr_to_id.insert(p, gid);
                         }
                     }
+
+                    for (p, gid) in ptrs {
+                        let glvl = self.read_i32(p + 0x4C);
+                        let gname = match self.read_wstr(self.read_u32(p + 0x54)) {
+                            Some(n) if !n.trim().is_empty() => n,
+                            _ => continue,
+                        };
+                        if glvl > 0 && glvl <= 30 {
+                            guilds.push(GuildInfo {
+                                name: gname.clone(),
+                                level: glvl,
+                            });
+                        }
+                        if gname.eq_ignore_ascii_case("DISABLED") {
+                            continue;
+                        }
+                        let flags = self.read_u32(p + 0x0C);
+                        let descs_loaded = (flags & 0xFF) == 0;
+                        let kind = GuildKind::from_u8(((flags >> 8) & 0xFF) as u8);
+                        let parent_ptr = self.read_u32(p + 0x58);
+                        let parent_id = if parent_ptr != 0 {
+                            ptr_to_id.get(&parent_ptr).copied()
+                        } else {
+                            None
+                        };
+                        let sort_order = self.read_i32(p + 0x5C);
+                        let tree_node = self.read_u32(p + 0x50);
+                        let htreeitem = if tree_node != 0 {
+                            self.read_u32(tree_node + 0x10)
+                        } else {
+                            0
+                        };
+
+                        let mut level_descs = Vec::new();
+                        if descs_loaded {
+                            level_descs.reserve(15);
+                            for lv in 0..15u32 {
+                                let d = self
+                                    .read_wstr(self.read_u32(p + 0x10 + lv * 4))
+                                    .unwrap_or_default();
+                                level_descs.push(d);
+                            }
+                            if level_descs.iter().all(|s| s.trim().is_empty()) {
+                                level_descs.clear();
+                            }
+                        }
+
+                        guild_tree.push(GuildTreeNode {
+                            id: gid,
+                            name: gname,
+                            level: glvl.clamp(0, 30),
+                            parent_id,
+                            sort_order,
+                            kind,
+                            htreeitem,
+                            level_descs,
+                        });
+                    }
+                    guild_tree.sort_by_key(|g| (g.sort_order, g.id));
                 }
             }
         }
@@ -1949,9 +2267,14 @@ impl DarkSwordsReader {
         // Targets in current room (TMainForm + 0x5D8 -> TargetPanel)
         let mut target_hwnd = 0u32;
         let mut targets = Vec::new();
+        let mut selected_entity_id = 0i32;
         let target_panel = self.read_u32(main_form + 0x5D8);
         if target_panel != 0 {
             target_hwnd = self.read_u32(target_panel + 0x180);
+            let sel_ptr = self.read_u32(target_panel + 0x240);
+            if sel_ptr != 0 {
+                selected_entity_id = self.read_i32(sel_ptr + 0x34);
+            }
             let tlist = self.read_u32(target_panel + 0x228);
             if tlist != 0 {
                 let flist = self.read_u32(tlist + 4);
@@ -1960,10 +2283,7 @@ impl DarkSwordsReader {
                     let raw = self.read_mem(flist, fcount * 4);
                     for (idx, chunk) in raw.chunks_exact(4).enumerate() {
                         let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        let x = self.read_i32(p + 0x0C);
-                        let y = self.read_i32(p + 0x10);
-                        let w = self.read_i32(p + 0x14).max(20);
-                        let h = self.read_i32(p + 0x18).max(20);
+                        let (click_x, click_y) = self.read_target_hit_center(p);
                         let entity_id = self.read_i32(p + 0x34);
                         let is_mob = entity_id < 0;
                         let level = self.read_i32(p + 0x80).max(0);
@@ -1984,16 +2304,26 @@ impl DarkSwordsReader {
                         }
                         targets.push(TargetInfo {
                             index: idx + 1,
+                            entity_id,
                             is_mob,
                             level,
                             label: lbl,
-                            click_x: x + w / 2,
-                            click_y: y + h / 2,
+                            click_x,
+                            click_y,
                         });
                     }
                 }
             }
         }
+        // TMainForm + 0x73C -> dsButton18 (AGRAction toggle); +0x22A != 0 blocks double-click attack
+        let agr_btn = self.read_u32(main_form + 0x73C);
+        let dblclick_attack_blocked = agr_btn != 0
+            && self
+                .read_mem(agr_btn + 0x22A, 1)
+                .first()
+                .copied()
+                .unwrap_or(0)
+                != 0;
 
         let stats_table = self.read_stats_table();
         let find_row = |n: &str, fallback: StatRow| -> StatRow {
@@ -2074,11 +2404,84 @@ impl DarkSwordsReader {
             vitals,
             affects,
             guilds,
+            guild_tree,
             skills,
             spells,
             gear,
             target_hwnd,
             targets,
+            selected_entity_id,
+            dblclick_attack_blocked,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_corpse_loot_enchanted_and_scaled_items() {
+        let ev = parse_corpse_loot_line(
+            "You loot the corpse of Centaur and pick Fenix Mantle of Mind +1 of Gods +14 [*].",
+        )
+        .expect("should parse enchanted drop");
+        assert_eq!(ev.mob_name, "Centaur");
+        assert_eq!(ev.base_name, "Fenix Mantle");
+        assert_eq!(ev.qty, 1);
+
+        let ev2 = parse_corpse_loot_line(
+            "You loot the corpse of Centaur and pick Helm of Mind 0.4 [340] of Vampire +22 of Understanding +59 [*].",
+        )
+        .expect("should parse scaled enchanted drop");
+        assert_eq!(ev2.mob_name, "Centaur");
+        assert_eq!(ev2.base_name, "Helm of Mind 0.4 [340]");
+        assert_eq!(ev2.qty, 1);
+
+        let ev3 = parse_corpse_loot_line(
+            "You loot the corpse of Centaur and pick Shield of Mana 0.4 [340].",
+        )
+        .expect("should parse plain scaled drop");
+        assert_eq!(ev3.mob_name, "Centaur");
+        assert_eq!(ev3.base_name, "Shield of Mana 0.4 [340]");
+        assert_eq!(ev3.qty, 1);
+    }
+
+    #[test]
+    fn parse_corpse_loot_stacked_items() {
+        let ev = parse_corpse_loot_line(
+            "You loot the corpse of Giant Boar and pick Boar Skin (3).",
+        )
+        .expect("should parse parenthesized qty");
+        assert_eq!(ev.mob_name, "Giant Boar");
+        assert_eq!(ev.base_name, "Boar Skin");
+        assert_eq!(ev.qty, 3);
+
+        let ev2 = parse_corpse_loot_line(
+            "You loot the corpse of Giant Boar and pick Boar Skin x2.",
+        )
+        .expect("should parse xN qty");
+        assert_eq!(ev2.base_name, "Boar Skin");
+        assert_eq!(ev2.qty, 2);
+    }
+
+    #[test]
+    fn parse_corpse_loot_ignores_plants_currency_and_other_players() {
+        assert!(parse_corpse_loot_line("You pick up Mandrake Root.").is_none());
+        assert!(parse_corpse_loot_line("You pick up Garlic.").is_none());
+        assert!(parse_corpse_loot_line("You notice some Mandrake Root on the ground.").is_none());
+        assert!(parse_corpse_loot_line("You gather some crops of Garlic.").is_none());
+        assert!(parse_corpse_loot_line(
+            "You loot the corpse of Onocentaur and pick 13524 gold."
+        )
+        .is_none());
+        assert!(parse_corpse_loot_line(
+            "You loot the corpse of Centaur and pick 2 platinum."
+        )
+        .is_none());
+        assert!(parse_corpse_loot_line(
+            "PlayerX loots the corpse of Centaur and picks Fenix Mantle."
+        )
+        .is_none());
     }
 }

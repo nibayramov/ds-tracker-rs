@@ -10,11 +10,41 @@ use eframe::egui;
 
 use super::state::{AppEvent, EventKind, PriceSubTab};
 use super::TrackerApp;
+use crate::db::CachedGuild;
 use crate::reader::{
-    aggregate_bag_items, click_target, find_darkswords_pid, is_process_foreground, is_vk_down,
-    send_key_g, send_key_num0, DarkSwordsReader,
+    aggregate_bag_items, find_darkswords_pid, is_vk_down, send_key_g, DarkSwordsReader, GuildKind,
+    LocationInfo,
 };
 use crate::web_market::{self, WebListing};
+use crate::world_db::TrackedLocation;
+
+/// A corpse-loot event parsed from DarkSwords' live chat log (`TdsChatView`),
+/// queued briefly until the next inventory diff supplies the exact `item_id`.
+pub(crate) struct PendingChatLoot {
+    pub mob_name: String,
+    pub base_name: String,
+    pub raw_name: String,
+    pub region: String,
+    pub remaining_qty: u32,
+    pub at: Instant,
+}
+
+fn loot_matches_bag_name(loot: &PendingChatLoot, bag_name: &str) -> bool {
+    let bn = bag_name.trim();
+    if bn.is_empty() {
+        return false;
+    }
+    if loot.base_name.eq_ignore_ascii_case(bn) || loot.raw_name.eq_ignore_ascii_case(bn) {
+        return true;
+    }
+    // Fallback if chat raw_name has extra trailing suffix beyond bag_name
+    let raw_l = loot.raw_name.to_ascii_lowercase();
+    let bn_l = bn.to_ascii_lowercase();
+    if let Some(rest) = raw_l.strip_prefix(&bn_l) {
+        return rest.starts_with(' ') || rest.starts_with('(') || rest.starts_with('[');
+    }
+    false
+}
 
 /// Build a status-bar event (free fn so it can be assigned while other fields are borrowed).
 pub(crate) fn ev(kind: EventKind, text: impl Into<String>) -> Option<AppEvent> {
@@ -30,10 +60,75 @@ impl TrackerApp {
         self.event = ev(kind, text);
     }
 
+    fn record_confirmed_drop(
+        &mut self,
+        mob_name: &str,
+        item_id: i32,
+        item_name: &str,
+        region: &str,
+        gained: u32,
+    ) {
+        if gained == 0 || item_id <= 0 || item_name.is_empty() {
+            return;
+        }
+        self.world_db
+            .record_live_drop(mob_name, item_id, item_name, region, gained);
+        let est_unit = self
+            .price_db
+            .buy_summary_for_item(item_id)
+            .map(|s| s.max_price)
+            .or_else(|| {
+                self.price_db.market_info_for_item(item_id).and_then(|m| {
+                    m.best_buy
+                        .as_ref()
+                        .map(|q| q.price)
+                        .or_else(|| m.lowest_sell.as_ref().map(|q| q.price))
+                })
+            })
+            .unwrap_or(0);
+        self.session
+            .record_drop(mob_name, item_id, item_name, gained, est_unit, region);
+        self.last_drop_note = format!("Drop: {} -> {} (+{})", mob_name, item_name, gained);
+        self.event = ev(EventKind::Drop, self.last_drop_note.clone());
+    }
+
+    /// Flush expired chat-loot entries (>8s old without a matching bag diff) using
+    /// known item_id lookup by name, and drop any that cannot be resolved.
+    fn flush_expired_chat_loots(&mut self) {
+        if self.pending_chat_loots.is_empty() {
+            return;
+        }
+        let mut keep = Vec::with_capacity(self.pending_chat_loots.len());
+        let mut resolved = Vec::new();
+        for loot in std::mem::take(&mut self.pending_chat_loots) {
+            if loot.remaining_qty == 0 {
+                continue;
+            }
+            if loot.at.elapsed() > Duration::from_secs(8) {
+                if let Some(item_id) = self.world_db.resolve_item_id_by_name(&loot.base_name) {
+                    resolved.push((
+                        loot.mob_name,
+                        item_id,
+                        loot.base_name,
+                        loot.region,
+                        loot.remaining_qty,
+                    ));
+                }
+            } else {
+                keep.push(loot);
+            }
+        }
+        self.pending_chat_loots = keep;
+        for (mob_name, item_id, item_name, region, qty) in resolved {
+            self.record_confirmed_drop(&mob_name, item_id, &item_name, &region, qty);
+        }
+    }
+
     /// Shop → #location catalog fetched at startup (was only polled inside the Prices tab).
     pub(crate) fn poll_shop_map(&mut self) {
         if let Some(ref rx) = self.shop_map_rx {
             if let Ok(catalog) = rx.try_recv() {
+                self.price_db.merge_shop_catalog(&catalog);
                 let filled = self.price_db.backfill_location_ids(&catalog);
                 self.shop_map_rx = None;
                 if filled > 0 {
@@ -96,44 +191,48 @@ impl TrackerApp {
                         self.selected_target = 0;
                     }
 
+                    // Resolve the preferred mob target index (selected target if it is a mob,
+                    // otherwise the first mob in the room).
+                    let preferred_mob_idx = snap
+                        .targets
+                        .get(self.selected_target)
+                        .filter(|t| t.is_mob)
+                        .map(|_| self.selected_target)
+                        .or_else(|| snap.targets.iter().position(|t| t.is_mob));
+
                     if self.auto_num0 {
                         let timer_due = self.last_num0.elapsed()
                             >= Duration::from_millis(self.auto_num0_ms);
-                        if (moved || timer_due) && is_process_foreground(r.pid()) {
-                            if self.numpad_enabled {
-                                if let Some(t) = snap
-                                    .targets
-                                    .get(self.selected_target)
-                                    .or_else(|| snap.targets.first())
-                                {
-                                    click_target(snap.target_hwnd, t.click_x, t.click_y);
+                        if (moved || timer_due) && !snap.dblclick_attack_blocked {
+                            if let Some(idx) = preferred_mob_idx {
+                                self.selected_target = idx;
+                                if r.signal_target(idx) {
+                                    self.num0_count += 1;
+                                    self.last_num0 = Instant::now();
                                 }
-                            }
-                            if send_key_num0(r.pid()) {
-                                self.num0_count += 1;
-                                self.last_num0 = Instant::now();
                             }
                         }
                     }
 
-                    // Numpad controls:
-                    // - Num 1..9: click/select target #1..#9
-                    // - Num 0: if targets exist, click selected target (defaults to #1) so in-game Num 0 attacks it
+                    // Numpad controls (via TargetPanel WM_LBUTTONDBLCLK memory signal, works unfocused):
+                    // - Num 1..9: select & signal target #1..#9
+                    // - Num 0: signal selected mob (or first mob in room)
                     if self.numpad_enabled {
                         for n in 1..=9usize {
                             let down = is_vk_down(0x60 + n as i32); // VK_NUMPAD1..VK_NUMPAD9
                             if down && !self.num_was_down[n] {
-                                if let Some(t) = snap.targets.get(n - 1) {
+                                if snap.targets.get(n - 1).is_some() {
                                     self.selected_target = n - 1;
-                                    click_target(snap.target_hwnd, t.click_x, t.click_y);
+                                    r.signal_target(n - 1);
                                 }
                             }
                             self.num_was_down[n] = down;
                         }
                         let num0_down = is_vk_down(0x60); // VK_NUMPAD0
                         if num0_down && !self.num_was_down[0] {
-                            if let Some(t) = snap.targets.get(self.selected_target).or_else(|| snap.targets.first()) {
-                                click_target(snap.target_hwnd, t.click_x, t.click_y);
+                            if let Some(idx) = preferred_mob_idx {
+                                self.selected_target = idx;
+                                r.signal_target(idx);
                             }
                         }
                         self.num_was_down[0] = num0_down;
@@ -148,23 +247,20 @@ impl TrackerApp {
                     }
                     if !snap.targets.is_empty() {
                         self.world_db.record_mobs(&snap.location, &snap.targets);
-                        let active_mob = snap
-                            .targets
-                            .get(self.selected_target)
-                            .filter(|t| t.is_mob && !t.label.starts_with("pers "))
-                            .or_else(|| {
-                                snap.targets
-                                    .iter()
-                                    .find(|t| t.is_mob && !t.label.starts_with("pers "))
-                            });
-                        if let Some(m) = active_mob {
-                            self.last_mob_in_room = Some((
-                                m.label.clone(),
-                                snap.location.location_id,
-                                snap.location.region.clone(),
-                                Instant::now(),
-                            ));
-                        }
+                    }
+
+                    // Read exact corpse-loot lines from DarkSwords' live chat log (TdsChatView).
+                    // Ground pickups ("You pick up Mandrake Root."), crop gathering, and currency
+                    // are ignored by parse_corpse_loot_line so plants are never attributed to mobs.
+                    for loot in r.poll_new_chat_loots() {
+                        self.pending_chat_loots.push(PendingChatLoot {
+                            mob_name: loot.mob_name,
+                            base_name: loot.base_name,
+                            raw_name: loot.raw_name,
+                            region: snap.location.region.clone(),
+                            remaining_qty: loot.qty,
+                            at: Instant::now(),
+                        });
                     }
 
                     // Poll shop listings & backpack every 500ms so combat polling stays fast
@@ -199,76 +295,171 @@ impl TrackerApp {
                             let new_bag = aggregate_bag_items(&new_inv);
                             let new_counts: HashMap<i32, usize> =
                                 new_bag.iter().map(|b| (b.item_id, b.count)).collect();
+                            let mut cur_gear_counts: HashMap<i32, usize> = HashMap::new();
+                            for g in &snap.gear {
+                                *cur_gear_counts.entry(g.item_id).or_insert(0) += 1;
+                            }
+
                             if let Some(ref old_counts) = self.prev_bag_counts {
-                                // Attribute newly looted items to the mob just fought in this room
-                                // (only if gold did not decrease, avoiding shop purchases)
-                                if snap.gold >= self.prev_gold {
-                                    if let Some((ref mob_name, mob_loc, ref mob_reg, seen_at)) =
-                                        self.last_mob_in_room
-                                    {
-                                        if mob_loc == snap.location.location_id
-                                            && seen_at.elapsed() <= Duration::from_secs(15)
-                                        {
-                                            for item in &new_bag {
-                                                let old_q = old_counts
-                                                    .get(&item.item_id)
-                                                    .copied()
-                                                    .unwrap_or(0);
-                                                if item.count > old_q {
-                                                    let gained = (item.count - old_q) as u32;
-                                                    self.world_db.record_live_drop(
-                                                        mob_name,
-                                                        item.item_id,
-                                                        &item.name,
-                                                        mob_reg,
-                                                        gained,
-                                                    );
-                                                    let est_unit = self
-                                                        .price_db
-                                                        .buy_summary_for_item(item.item_id)
-                                                        .map(|s| s.max_price)
-                                                        .or_else(|| {
-                                                            self.price_db
-                                                                .market_info_for_item(item.item_id)
-                                                                .and_then(|m| {
-                                                                    m.best_buy
-                                                                        .as_ref()
-                                                                        .map(|q| q.price)
-                                                                        .or_else(|| {
-                                                                            m.lowest_sell
-                                                                                .as_ref()
-                                                                                .map(|q| q.price)
-                                                                        })
-                                                                })
-                                                        })
-                                                        .unwrap_or(0);
-                                                    self.session.record_drop(
-                                                        mob_name,
-                                                        item.item_id,
-                                                        &item.name,
-                                                        gained,
-                                                        est_unit,
-                                                        mob_reg,
-                                                    );
-                                                    self.last_drop_note = format!(
-                                                        "Drop: {} -> {} (+{})",
-                                                        mob_name, item.name, gained
-                                                    );
-                                                    self.event = ev(
-                                                        EventKind::Drop,
-                                                        self.last_drop_note.clone(),
-                                                    );
-                                                }
+                                if !self.pending_chat_loots.is_empty() {
+                                    // Compute net gained bag items (excluding unequipped gear)
+                                    let mut unresolved_gains: Vec<(i32, u32)> = Vec::new();
+                                    let mut confirmed: Vec<(String, i32, String, String, u32)> =
+                                        Vec::new();
+
+                                    for item in &new_bag {
+                                        let old_q = old_counts
+                                            .get(&item.item_id)
+                                            .copied()
+                                            .unwrap_or(0);
+                                        if item.count <= old_q {
+                                            continue;
+                                        }
+                                        let prev_g = self
+                                            .prev_gear_counts
+                                            .get(&item.item_id)
+                                            .copied()
+                                            .unwrap_or(0);
+                                        let cur_g = cur_gear_counts
+                                            .get(&item.item_id)
+                                            .copied()
+                                            .unwrap_or(0);
+                                        let unequipped = prev_g.saturating_sub(cur_g);
+                                        let mut net_gained = (item.count - old_q)
+                                            .saturating_sub(unequipped)
+                                            as u32;
+                                        if net_gained == 0 {
+                                            continue;
+                                        }
+
+                                        let resolved_name = if item.name.starts_with("Item #") {
+                                            self.world_db.resolve_item_name(item.item_id)
+                                        } else {
+                                            Some(item.name.clone())
+                                        };
+
+                                        let Some(item_name) = resolved_name else {
+                                            unresolved_gains.push((item.item_id, net_gained));
+                                            continue;
+                                        };
+
+                                        for loot in &mut self.pending_chat_loots {
+                                            if net_gained == 0 {
+                                                break;
+                                            }
+                                            if loot.remaining_qty == 0 {
+                                                continue;
+                                            }
+                                            if loot_matches_bag_name(loot, &item_name) {
+                                                let take = net_gained.min(loot.remaining_qty);
+                                                loot.remaining_qty -= take;
+                                                net_gained -= take;
+                                                confirmed.push((
+                                                    loot.mob_name.clone(),
+                                                    item.item_id,
+                                                    item_name.clone(),
+                                                    loot.region.clone(),
+                                                    take,
+                                                ));
                                             }
                                         }
+                                    }
+
+                                    // Unambiguous 1-to-1 fallback when a freshly dropped scaled item's
+                                    // TItemList name hasn't loaded yet ("Item #..."), since the chat
+                                    // log already gave us the exact item name and mob name.
+                                    if unresolved_gains.len() == 1 {
+                                        let active_indices: Vec<usize> = self
+                                            .pending_chat_loots
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, l)| l.remaining_qty > 0)
+                                            .map(|(i, _)| i)
+                                            .collect();
+                                        if active_indices.len() == 1 {
+                                            let (item_id, gained) = unresolved_gains[0];
+                                            let loot =
+                                                &mut self.pending_chat_loots[active_indices[0]];
+                                            let take = gained.min(loot.remaining_qty);
+                                            loot.remaining_qty -= take;
+                                            confirmed.push((
+                                                loot.mob_name.clone(),
+                                                item_id,
+                                                loot.base_name.clone(),
+                                                loot.region.clone(),
+                                                take,
+                                            ));
+                                        }
+                                    }
+
+                                    self.pending_chat_loots.retain(|l| l.remaining_qty > 0);
+                                    for (mob_name, item_id, item_name, region, qty) in confirmed {
+                                        self.record_confirmed_drop(
+                                            &mob_name, item_id, &item_name, &region, qty,
+                                        );
                                     }
                                 }
                             }
                             self.prev_bag_counts = Some(new_counts);
-                            self.prev_gold = snap.gold;
+                            self.prev_gear_counts = cur_gear_counts;
                             self.bag_items = new_bag;
                             self.inventory_items = new_inv;
                             self.inventory_gen = self.inventory_gen.wrapping_add(1);
+                        }
+                        self.flush_expired_chat_loots();
+                    }
+
+                    // Persist any newly loaded 15-level guild descriptions into SQLite
+                    for g in &snap.guild_tree {
+                        if !g.level_descs.is_empty() {
+                            let needs_save = self
+                                .guild_catalog
+                                .get(&g.id)
+                                .is_none_or(|c| c.level_descs != g.level_descs);
+                            if needs_save {
+                                let cached = CachedGuild {
+                                    id: g.id,
+                                    name: g.name.clone(),
+                                    parent_id: g.parent_id,
+                                    sort_order: g.sort_order,
+                                    kind: g.kind.as_u8(),
+                                    level_descs: g.level_descs.clone(),
+                                };
+                                self.db.upsert_guild_levels(&cached);
+                                self.guild_catalog.insert(g.id, cached);
+                            }
+                        }
+                    }
+
+                    // Paced background "Sync All" for uncached Regular Guild descriptions
+                    if self.stats_ui.guilds_ui.sync_active {
+                        let ready = self
+                            .stats_ui
+                            .guilds_ui
+                            .sync_last_sent
+                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(350));
+                        if ready {
+                            let next_uncached = snap.guild_tree.iter().find(|g| {
+                                g.kind == GuildKind::Regular
+                                    && g.htreeitem != 0
+                                    && g.level_descs.is_empty()
+                                    && self
+                                        .guild_catalog
+                                        .get(&g.id)
+                                        .is_none_or(|c| c.level_descs.is_empty())
+                            });
+                            if let Some(g) = next_uncached {
+                                if let Some(reader) = &self.reader {
+                                    reader.select_guild_tree_item(g.htreeitem);
+                                }
+                                self.stats_ui.guilds_ui.sync_last_sent = Some(Instant::now());
+                            } else {
+                                self.stats_ui.guilds_ui.sync_active = false;
+                                self.notify(
+                                    EventKind::Success,
+                                    "All guild descriptions synced and cached locally",
+                                );
+                            }
                         }
                     }
 
@@ -315,6 +506,11 @@ impl TrackerApp {
                 self.web_rx = None;
                 match res {
                     Ok(list) => {
+                        for r in &list {
+                            if !r.shop_name.is_empty() && !r.branches.is_empty() {
+                                self.price_db.merge_shop_branches(&r.shop_name, &r.branches);
+                            }
+                        }
                         self.web_status = if list.is_empty() {
                             format!("No player shop listings found for \"{q}\"")
                         } else {
@@ -354,6 +550,44 @@ impl TrackerApp {
             }
         }
         0
+    }
+
+    /// Collect all known branches for `shop_name` (from persisted catalog + live visits +
+    /// fallback/extra branches) and rank them by reachability and distance from the player.
+    pub(crate) fn ranked_shop_branches(
+        &self,
+        shop_name: &str,
+        fallback_loc_id: i32,
+        fallback_town: &str,
+        extra_branches: &[(String, i32)],
+    ) -> Vec<RankedShopBranch> {
+        let mut raw: Vec<(String, i32)> = Vec::new();
+        let mut push_unique = |town: &str, lid: i32| {
+            if lid <= 0 {
+                return;
+            }
+            if let Some(existing) = raw.iter_mut().find(|(_, id)| *id == lid) {
+                if existing.0.is_empty() && !town.is_empty() {
+                    existing.0 = town.to_string();
+                }
+            } else {
+                raw.push((town.to_string(), lid));
+            }
+        };
+
+        for (t, lid) in self.price_db.branches_for_shop(shop_name) {
+            push_unique(t, *lid);
+        }
+        for (t, lid) in extra_branches {
+            push_unique(t, *lid);
+        }
+        let resolved_fallback = self.resolve_location_id(fallback_loc_id, fallback_town);
+        if resolved_fallback > 0 {
+            push_unique(fallback_town, resolved_fallback);
+        }
+
+        let player_loc = self.snapshot.as_ref().map(|s| &s.location);
+        rank_branches(&raw, &self.world_db.locations, player_loc)
     }
 
     pub(crate) fn navigate_to_location(&mut self, ctx: &egui::Context, loc_id: i32, label: &str) {
@@ -429,6 +663,9 @@ impl TrackerApp {
                         self.bag_sync_done += 1;
                         self.price_db.clear_buys_for_item(iid);
                         for w in buyers {
+                            if !w.shop_name.is_empty() && !w.branches.is_empty() {
+                                self.price_db.merge_shop_branches(&w.shop_name, &w.branches);
+                            }
                             let loc_id = Self::parse_loc_id(&w.loc_code);
                             if w.buy_price > 0 {
                                 self.price_db.ingest_web_listing(
@@ -595,5 +832,151 @@ impl TrackerApp {
                 });
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BranchTier {
+    VisitedSameWorld = 0,
+    SameWorld = 1,
+    VisitedOther = 2,
+    OtherWorld = 3,
+    Unknown = 4,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RankedShopBranch {
+    pub loc_id: i32,
+    pub town: String,
+    pub tier: BranchTier,
+    pub dist: Option<i32>,
+    pub visits: u32,
+}
+
+impl RankedShopBranch {
+    pub(crate) fn is_reachable_hint(&self) -> bool {
+        matches!(self.tier, BranchTier::VisitedSameWorld | BranchTier::SameWorld)
+    }
+}
+
+pub(crate) fn rank_branches(
+    raw: &[(String, i32)],
+    locations: &HashMap<i32, TrackedLocation>,
+    player_loc: Option<&LocationInfo>,
+) -> Vec<RankedShopBranch> {
+    let cur_world = player_loc
+        .map(|l| l.world.as_str())
+        .filter(|w| !w.is_empty());
+    let cur_xy = player_loc
+        .filter(|l| l.location_id > 0)
+        .map(|l| (l.x, l.y));
+
+    let mut ranked: Vec<RankedShopBranch> = raw
+        .iter()
+        .filter(|(_, lid)| *lid > 0)
+        .map(|(town, lid)| {
+            if let Some(loc) = locations.get(lid) {
+                let same_world = match (cur_world, loc.world.is_empty()) {
+                    (Some(cw), false) => loc.world.eq_ignore_ascii_case(cw),
+                    (None, false) => true,
+                    _ => false,
+                };
+                let tier = match (loc.visits > 0, same_world) {
+                    (true, true) => BranchTier::VisitedSameWorld,
+                    (false, true) => BranchTier::SameWorld,
+                    (true, false) => BranchTier::VisitedOther,
+                    (false, false) => BranchTier::OtherWorld,
+                };
+                let dist = if same_world {
+                    cur_xy.map(|(cx, cy)| (loc.x - cx).abs() + (loc.y - cy).abs())
+                } else {
+                    None
+                };
+                let display_town = if !town.is_empty() {
+                    town.clone()
+                } else if !loc.region.is_empty() {
+                    loc.region.clone()
+                } else {
+                    loc.location_name.clone()
+                };
+                RankedShopBranch {
+                    loc_id: *lid,
+                    town: display_town,
+                    tier,
+                    dist,
+                    visits: loc.visits,
+                }
+            } else {
+                RankedShopBranch {
+                    loc_id: *lid,
+                    town: town.clone(),
+                    tier: BranchTier::Unknown,
+                    dist: None,
+                    visits: 0,
+                }
+            }
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        a.tier
+            .cmp(&b.tier)
+            .then_with(|| a.dist.unwrap_or(i32::MAX).cmp(&b.dist.unwrap_or(i32::MAX)))
+            .then_with(|| b.visits.cmp(&a.visits))
+            .then_with(|| a.loc_id.cmp(&b.loc_id))
+    });
+    ranked
+}
+
+#[cfg(test)]
+mod branch_tests {
+    use super::*;
+
+    fn mk_loc(id: i32, x: i32, y: i32, world: &str, visits: u32) -> TrackedLocation {
+        TrackedLocation {
+            location_id: id,
+            location_name: format!("Tile {id}"),
+            x,
+            y,
+            region: format!("Reg {id}"),
+            kingdom: String::new(),
+            world: world.into(),
+            visits,
+            last_seen: 0,
+            marker: 0,
+        }
+    }
+
+    #[test]
+    fn ranks_visited_nearest_same_world_first() {
+        let mut locs = HashMap::new();
+        locs.insert(19592, mk_loc(19592, -79, 97, "", 0)); // OtherWorld
+        locs.insert(5151, mk_loc(5151, 47, 18, "Tharassos", 0)); // SameWorld, dist=39
+        locs.insert(23420, mk_loc(23420, 16, 48, "Tharassos", 27)); // VisitedSameWorld, dist=38
+        locs.insert(21951, mk_loc(21951, 8, 12, "Tharassos", 5)); // VisitedSameWorld, dist=2
+
+        let player = LocationInfo {
+            location_id: 21950,
+            x: 10,
+            y: 12,
+            world: "Tharassos".into(),
+            ..Default::default()
+        };
+
+        let raw = vec![
+            ("City in Clouds".into(), 19592),
+            ("Unknown Place".into(), 99999),
+            ("South Savanna".into(), 5151),
+            ("Antica Town".into(), 23420),
+            ("New Arkijah Town".into(), 21951),
+        ];
+
+        let ranked = rank_branches(&raw, &locs, Some(&player));
+        let ids: Vec<i32> = ranked.iter().map(|b| b.loc_id).collect();
+        assert_eq!(ids, vec![21951, 23420, 5151, 19592, 99999]);
+        assert_eq!(ranked[0].tier, BranchTier::VisitedSameWorld);
+        assert_eq!(ranked[0].dist, Some(2));
+        assert_eq!(ranked[3].tier, BranchTier::OtherWorld);
+        assert_eq!(ranked[4].tier, BranchTier::Unknown);
     }
 }

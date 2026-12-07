@@ -221,6 +221,8 @@ pub enum UiAction {
     ClickTarget(usize),
     /// Switch to another top-level tab.
     OpenTab(ActiveTab),
+    /// Silently select a guild node in TGuildTreeForm to fetch its 15-level descriptions.
+    FetchGuildDesc(i32, u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

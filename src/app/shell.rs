@@ -6,7 +6,6 @@ use eframe::egui::{
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::reader::is_process_foreground;
 use crate::ui::icons;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::*;
@@ -400,28 +399,30 @@ impl TrackerApp {
 
         ui.add_space(4.0);
 
-        // 2. Auto-Attack (Num 0)
+        // 2. Auto-Attack (TargetPanel WM_LBUTTONDBLCLK memory signal)
+        let agr_blocked = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.dblclick_attack_blocked)
+            .unwrap_or(false);
         ui.horizontal(|ui| {
             toggle(ui, &mut self.auto_num0);
             label_nowrap(
                 ui,
-                RichText::new("Attack (Num 0)").size(12.5).color(if self.auto_num0 {
+                RichText::new("Auto-Attack").size(12.5).color(if self.auto_num0 {
                     TEXT
                 } else {
                     TEXT_DIM
                 }),
             );
             if self.auto_num0 {
-                let focused = self
-                    .reader
-                    .as_ref()
-                    .map(|r| is_process_foreground(r.pid()))
-                    .unwrap_or(false);
-                let col = if focused { AMBER } else { TEXT_FAINT };
+                let col = if agr_blocked { TEXT_FAINT } else { AMBER };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let lbl = label_nowrap(ui, mono(format!("{}", self.num0_count), col).size(11.0));
-                    if !focused {
-                        lbl.on_hover_text("Focus DarkSwords window to send attacks");
+                    if agr_blocked {
+                        lbl.on_hover_text(
+                            "AGR (W) is ON in DarkSwords, which disables TargetPanel double-click attack. Press W in-game to turn it off.",
+                        );
                     }
                 });
             }
@@ -435,15 +436,11 @@ impl TrackerApp {
                         .step_by(50.0),
                 );
             });
-            if self.auto_num0 {
-                let focused = self
-                    .reader
-                    .as_ref()
-                    .map(|r| is_process_foreground(r.pid()))
-                    .unwrap_or(false);
-                if !focused {
-                    label_nowrap(ui, small("Focus game window to attack", AMBER));
-                }
+            if self.auto_num0 && agr_blocked {
+                label_nowrap(ui, small("Turn off AGR (W) in-game to attack", AMBER))
+                    .on_hover_text(
+                        "DarkSwords blocks TargetPanel double-click attacks while AGR (W) is active.",
+                    );
             }
         }
 

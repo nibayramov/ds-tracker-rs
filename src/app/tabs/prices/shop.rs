@@ -17,7 +17,7 @@ use crate::ui::widgets::*;
 
 use super::visuals::{
     cmp_nonzero_u64, cmp_opt_i64, compact_back_bar, draw_price_item_icon, price_delta_badge,
-    INSPECTOR_WIDTH, PANE_GAP,
+    shop_branch_chip, INSPECTOR_WIDTH, PANE_GAP,
 };
 
 struct ShopRow {
@@ -531,8 +531,13 @@ impl TrackerApp {
                         if other_sells.is_empty() {
                             label_nowrap(ui, small("No other sell listings recorded.", TEXT_FAINT));
                         } else {
-                            for e in other_sells {
-                                let lid = self.resolve_location_id(e.location_id, &e.location);
+                            for (i, e) in other_sells.iter().enumerate() {
+                                let branches = self.ranked_shop_branches(
+                                    &e.shop_name,
+                                    e.location_id,
+                                    &e.location,
+                                    &[],
+                                );
                                 ui.horizontal(|ui| {
                                     label_nowrap(ui, mono(gold(e.price), SELL).strong());
                                     label_trunc(ui, small(&e.shop_name, TEXT_DIM));
@@ -541,7 +546,12 @@ impl TrackerApp {
                                             ui,
                                             small(format_ago(e.timestamp_secs), TEXT_FAINT),
                                         );
-                                        if lid > 0 && loc_chip(ui, lid).clicked() {
+                                        if let Some(lid) = shop_branch_chip(
+                                            ui,
+                                            ("shop_sell", e.item_id, i, &e.shop_name),
+                                            &e.shop_name,
+                                            &branches,
+                                        ) {
                                             self.pending.push(UiAction::MoveTo(
                                                 lid,
                                                 e.shop_name.clone(),
@@ -558,8 +568,13 @@ impl TrackerApp {
                         if other_buys.is_empty() {
                             label_nowrap(ui, small("No other buy orders recorded.", TEXT_FAINT));
                         } else {
-                            for e in other_buys {
-                                let lid = self.resolve_location_id(e.location_id, &e.location);
+                            for (i, e) in other_buys.iter().enumerate() {
+                                let branches = self.ranked_shop_branches(
+                                    &e.shop_name,
+                                    e.location_id,
+                                    &e.location,
+                                    &[],
+                                );
                                 ui.horizontal(|ui| {
                                     label_nowrap(ui, mono(gold(e.price), BUY).strong());
                                     label_trunc(ui, small(&e.shop_name, TEXT_DIM));
@@ -568,7 +583,12 @@ impl TrackerApp {
                                             ui,
                                             small(format_ago(e.timestamp_secs), TEXT_FAINT),
                                         );
-                                        if lid > 0 && loc_chip(ui, lid).clicked() {
+                                        if let Some(lid) = shop_branch_chip(
+                                            ui,
+                                            ("shop_buy", e.item_id, i, &e.shop_name),
+                                            &e.shop_name,
+                                            &branches,
+                                        ) {
                                             self.pending.push(UiAction::MoveTo(
                                                 lid,
                                                 e.shop_name.clone(),

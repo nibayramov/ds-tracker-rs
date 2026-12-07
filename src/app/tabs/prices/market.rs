@@ -15,8 +15,8 @@ use crate::ui::widgets::*;
 use crate::web_market::WebListing;
 
 use super::visuals::{
-    cmp_nonzero_u64, compact_back_bar, draw_price_item_icon, price_filter_chip, INSPECTOR_WIDTH,
-    PANE_GAP,
+    cmp_nonzero_u64, compact_back_bar, draw_price_item_icon, price_filter_chip, shop_branch_chip,
+    INSPECTOR_WIDTH, PANE_GAP,
 };
 
 impl TrackerApp {
@@ -357,7 +357,7 @@ impl TrackerApp {
                 .column(Column::initial(84.0).at_least(64.0).clip(true)) // Buy Ord
                 .column(Column::initial(52.0).at_least(40.0).clip(true)) // Qty
                 .column(Column::initial(130.0).at_least(84.0).clip(true)) // Shop
-                .column(Column::initial(68.0).at_least(58.0).clip(true)) // #Loc
+                .column(Column::initial(96.0).at_least(72.0).clip(true)) // #Loc
                 .header(26.0, |mut header| {
                     header.col(|ui| {
                         sort_header(
@@ -421,7 +421,8 @@ impl TrackerApp {
                 })
                 .body(|body| {
                     body.rows(28.0, rows.len(), |mut row| {
-                        let r = &rows[row.index()];
+                        let row_idx = row.index();
+                        let r = &rows[row_idx];
                         let is_sel = self
                             .prices_ui
                             .web_selected_item
@@ -492,16 +493,21 @@ impl TrackerApp {
                         });
                         row.col(|ui| {
                             let lid = Self::parse_loc_id(&r.loc_code);
-                            if lid > 0 {
-                                if loc_chip(ui, lid)
-                                    .on_hover_text(format!(
-                                        "Go to #{lid} ({}) — also copies #ID",
-                                        r.shop_name
-                                    ))
-                                    .clicked()
-                                {
+                            let branches = self.ranked_shop_branches(
+                                &r.shop_name,
+                                lid,
+                                &r.town,
+                                &r.branches,
+                            );
+                            if !branches.is_empty() {
+                                if let Some(chosen) = shop_branch_chip(
+                                    ui,
+                                    ("web_tbl", row_idx, &r.shop_name),
+                                    &r.shop_name,
+                                    &branches,
+                                ) {
                                     self.pending
-                                        .push(UiAction::MoveTo(lid, r.shop_name.clone()));
+                                        .push(UiAction::MoveTo(chosen, r.shop_name.clone()));
                                 }
                             } else if !r.loc_code.is_empty() {
                                 label_nowrap(ui, mono(&r.loc_code, TEXT_FAINT));
@@ -637,16 +643,27 @@ impl TrackerApp {
                     if sells.is_empty() {
                         label_nowrap(ui, small("No shops selling this item.", TEXT_FAINT));
                     } else {
-                        for r in &sells {
+                        for (i, r) in sells.iter().enumerate() {
+                            let lid = Self::parse_loc_id(&r.loc_code);
+                            let branches = self.ranked_shop_branches(
+                                &r.shop_name,
+                                lid,
+                                &r.town,
+                                &r.branches,
+                            );
                             ui.horizontal(|ui| {
                                 label_nowrap(ui, mono(gold(r.sell_price), SELL).strong());
                                 label_nowrap(ui, mono(format!("x{}", format_num(r.qty)), TEXT_FAINT));
                                 label_trunc(ui, small(&r.shop_name, TEXT_DIM));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let lid = Self::parse_loc_id(&r.loc_code);
-                                    if lid > 0 && loc_chip(ui, lid).clicked() {
+                                    if let Some(chosen) = shop_branch_chip(
+                                        ui,
+                                        ("web_sell", i, &r.shop_name),
+                                        &r.shop_name,
+                                        &branches,
+                                    ) {
                                         self.pending
-                                            .push(UiAction::MoveTo(lid, r.shop_name.clone()));
+                                            .push(UiAction::MoveTo(chosen, r.shop_name.clone()));
                                     }
                                 });
                             });
@@ -660,16 +677,27 @@ impl TrackerApp {
                     if buys.is_empty() {
                         label_nowrap(ui, small("No active buy orders.", TEXT_FAINT));
                     } else {
-                        for r in &buys {
+                        for (i, r) in buys.iter().enumerate() {
+                            let lid = Self::parse_loc_id(&r.loc_code);
+                            let branches = self.ranked_shop_branches(
+                                &r.shop_name,
+                                lid,
+                                &r.town,
+                                &r.branches,
+                            );
                             ui.horizontal(|ui| {
                                 label_nowrap(ui, mono(gold(r.buy_price), BUY).strong());
                                 label_nowrap(ui, mono(format!("x{}", format_num(r.qty)), TEXT_FAINT));
                                 label_trunc(ui, small(&r.shop_name, TEXT_DIM));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let lid = Self::parse_loc_id(&r.loc_code);
-                                    if lid > 0 && loc_chip(ui, lid).clicked() {
+                                    if let Some(chosen) = shop_branch_chip(
+                                        ui,
+                                        ("web_buy", i, &r.shop_name),
+                                        &r.shop_name,
+                                        &branches,
+                                    ) {
                                         self.pending
-                                            .push(UiAction::MoveTo(lid, r.shop_name.clone()));
+                                            .push(UiAction::MoveTo(chosen, r.shop_name.clone()));
                                     }
                                 });
                             });

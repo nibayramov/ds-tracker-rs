@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Margin};
 
 use crate::bestiary::{BestiaryDb, BestiarySyncMsg};
-use crate::db::TrackerDb;
+use crate::db::{CachedGuild, TrackerDb};
 use crate::prices::PriceDb;
 use crate::reader::{
-    click_target, BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, ShopSnapshot,
+    BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, ShopSnapshot,
 };
 use crate::ui::theme;
 use crate::web_market::{self, WebListing};
@@ -107,8 +107,8 @@ pub struct TrackerApp {
     drop_sort: DropSort,
     drop_sort_asc: bool,
     prev_bag_counts: Option<HashMap<i32, usize>>,
-    prev_gold: u64,
-    last_mob_in_room: Option<(String, i32, String, Instant)>,
+    prev_gear_counts: HashMap<i32, usize>,
+    pending_chat_loots: Vec<poll::PendingChatLoot>,
     last_drop_note: String,
     bag_sync_running: bool,
     bag_sync_rx: Option<Receiver<(i32, String, Vec<WebListing>)>>,
@@ -126,6 +126,7 @@ pub struct TrackerApp {
     skill_selected: Option<String>,
     skill_group_by_category: bool,
     stats_ui: tabs::stats::StatsUiState,
+    guild_catalog: HashMap<i32, CachedGuild>,
     overview_ui: tabs::overview::OverviewUiState,
     session: session::SessionTracker,
 
@@ -158,6 +159,7 @@ impl TrackerApp {
         let price_db = PriceDb::load(db.clone());
         let world_db = WorldDb::load(db.clone());
         let bestiary_db = BestiaryDb::load(db.clone());
+        let guild_catalog = db.load_guild_catalog();
         let item_icons = item_icons::ItemIconCache::new(db.clone());
         let mob_avatars = mob_avatars::MobAvatarCache::new(db.clone());
         let mut app = Self {
@@ -238,8 +240,8 @@ impl TrackerApp {
             drop_sort: DropSort::Count,
             drop_sort_asc: false,
             prev_bag_counts: None,
-            prev_gold: 0,
-            last_mob_in_room: None,
+            prev_gear_counts: HashMap::new(),
+            pending_chat_loots: Vec::new(),
             last_drop_note: String::new(),
             bag_sync_running: false,
             bag_sync_rx: None,
@@ -265,6 +267,7 @@ impl TrackerApp {
             skill_selected: None,
             skill_group_by_category: false,
             stats_ui: tabs::stats::StatsUiState::default(),
+            guild_catalog,
             overview_ui: tabs::overview::OverviewUiState::default(),
             session: session::SessionTracker::new(),
             event: None,
@@ -318,14 +321,21 @@ impl TrackerApp {
                 UiAction::MoveTo(id, label) => self.navigate_to_location(ctx, id, &label),
                 UiAction::ClickTarget(i) => {
                     if let Some(s) = &self.snapshot {
-                        if let Some(t) = s.targets.get(i) {
+                        if s.targets.get(i).is_some() {
                             self.selected_target = i;
-                            click_target(s.target_hwnd, t.click_x, t.click_y);
+                            if let Some(reader) = &self.reader {
+                                reader.signal_target(i);
+                            }
                         }
                     }
                 }
                 UiAction::OpenTab(tab) => {
                     self.active_tab = tab;
+                }
+                UiAction::FetchGuildDesc(_gid, htreeitem) => {
+                    if let Some(reader) = &self.reader {
+                        reader.select_guild_tree_item(htreeitem);
+                    }
                 }
             }
         }
@@ -372,7 +382,11 @@ impl eframe::App for TrackerApp {
                 match (&snap, self.active_tab) {
                     (None, tab) if tab.needs_game() => self.render_waiting(ui),
                     (Some(s), ActiveTab::Overview) => self.render_overview_tab(ui, s, wide),
-                    (Some(s), ActiveTab::Stats) => self.render_stats_tab(ui, s, wide),
+                    (Some(s), ActiveTab::Stats) => {
+                        let mut actions = Vec::new();
+                        self.render_stats_tab(ui, s, &mut actions, wide);
+                        self.pending.extend(actions);
+                    }
                     (Some(s), ActiveTab::Gear) => self.render_gear_tab(ui, s),
                     (Some(s), ActiveTab::Skills) => self.render_skills_tab(ui, s),
                     (_, ActiveTab::Prices) => self.render_prices_tab(ui),

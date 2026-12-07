@@ -496,6 +496,17 @@ pub(super) fn effective_weights(archetype: BuildArchetype, prefs: &GearRecPrefs)
                 w.reflection *= 0.75;
                 w.suppression *= 0.75;
             }
+            if archetype == BuildArchetype::DexMelee {
+                // PvE glass-cannon Dual-Dagger tuning: flat Damage beats DEX 1-for-1 (~1.45x),
+                // Strength contributes meaningfully to physical DPS (~0.63x of Damage), and
+                // Armor Class / Absorption are low-value defensive filler.
+                w.base_avg_dam = 5.20;
+                w.bonus_dam = 4.50;
+                w.dex = 3.10;
+                w.str_stat = 2.85;
+                w.ac = 0.01;
+                w.abs = 0.015;
+            }
         }
         ContentFocus::Balanced => {}
         ContentFocus::PvP => {
@@ -1345,10 +1356,118 @@ mod tests {
         let bag_neck = GearStats { abs: 6, ac: 17, con: 18, dex: 12, chth: 436, ..Default::default() };
         assert!(score_stats_with(&eq_neck, &w) > score_stats_with(&bag_neck, &w));
 
-        // Bag +70 DEX helm SHOULD beat equipped +74 dam / 7% reflection helm
+        // In Balanced focus, bag +70 DEX helm beats equipped +74 dam / 7% reflection helm
+        // (whereas in PvE focus, flat Damage outscores DEX 1-for-1).
+        let mut bal_prefs = GearRecPrefs::default();
+        bal_prefs.content_focus = ContentFocus::Balanced;
+        let w_bal = effective_weights(BuildArchetype::DexMelee, &bal_prefs);
         let eq_helm = GearStats { bonus_dam: 74, reflection: 7, ..Default::default() };
         let bag_helm = GearStats { dex: 70, ..Default::default() };
-        assert!(score_stats_with(&bag_helm, &w) > score_stats_with(&eq_helm, &w));
+        assert!(score_stats_with(&bag_helm, &w_bal) > score_stats_with(&eq_helm, &w_bal));
+    }
+
+    #[test]
+    fn pve_dex_flat_damage_beats_agility_armor() {
+        let mut prefs = GearRecPrefs::default();
+        prefs.content_focus = ContentFocus::PvE;
+        let w = effective_weights(BuildArchetype::DexMelee, &prefs);
+
+        // Armor of Fighting 0.4 [300] (+118 Damage) vs
+        // Armor of Agility 0.4 [280] (+110 DEX, +60 Absorption, +11 INT)
+        let armor_of_fighting = GearStats {
+            bonus_dam: 118,
+            ..Default::default()
+        };
+        let armor_of_agility = GearStats {
+            dex: 110,
+            abs: 60,
+            int_stat: 11,
+            ..Default::default()
+        };
+
+        let fighting_score = score_stats_with(&armor_of_fighting, &w);
+        let agility_score = score_stats_with(&armor_of_agility, &w);
+        assert!(
+            fighting_score > agility_score,
+            "Expected Armor of Fighting ({fighting_score:.1}) to outscore Armor of Agility ({agility_score:.1}) in Agile / DEX PvE"
+        );
+    }
+
+    #[test]
+    fn pve_dex_strength_gloves_beat_creators_violence_filler() {
+        let mut prefs = GearRecPrefs::default();
+        prefs.content_focus = ContentFocus::PvE;
+        let w = effective_weights(BuildArchetype::DexMelee, &prefs);
+
+        // Gloves of Strength 0.4 [300] (+38 STR) vs
+        // Creators Gloves [300] of Violence +27 (+22 Damage, +23 AC, +5 Absorption)
+        let gloves_of_strength = GearStats {
+            str_stat: 38,
+            ..Default::default()
+        };
+        let creators_violence = GearStats {
+            bonus_dam: 22,
+            ac: 23,
+            abs: 5,
+            ..Default::default()
+        };
+
+        let str_score = score_stats_with(&gloves_of_strength, &w);
+        let violence_score = score_stats_with(&creators_violence, &w);
+        assert!(
+            str_score > violence_score,
+            "Expected Gloves of Strength ({str_score:.1}) to outscore Creators Gloves of Violence ({violence_score:.1}) in Agile / DEX PvE"
+        );
+    }
+
+    #[test]
+    fn pve_dex_quickness_suppression_gloves_beat_strength_gloves() {
+        let mut prefs = GearRecPrefs::default();
+        prefs.content_focus = ContentFocus::PvE;
+        let w = effective_weights(BuildArchetype::DexMelee, &prefs);
+
+        // Creators Gloves [300] of Quickness +56 of Suppression +41 (+39 DEX, +15% Suppression) vs
+        // Gloves of Strength 0.4 [300] (+38 STR)
+        let creators_quickness = GearStats {
+            dex: 39,
+            suppression: 15,
+            ..Default::default()
+        };
+        let gloves_of_strength = GearStats {
+            str_stat: 38,
+            ..Default::default()
+        };
+
+        let quickness_score = score_stats_with(&creators_quickness, &w);
+        let str_score = score_stats_with(&gloves_of_strength, &w);
+        assert!(
+            quickness_score > str_score,
+            "Expected Creators Gloves of Quickness+Suppression ({quickness_score:.1}) to outscore Gloves of Strength ({str_score:.1}) in Agile / DEX PvE"
+        );
+    }
+
+    #[test]
+    fn pve_dex_cloak_of_fighting_beats_cloak_of_agility() {
+        let mut prefs = GearRecPrefs::default();
+        prefs.content_focus = ContentFocus::PvE;
+        let w = effective_weights(BuildArchetype::DexMelee, &prefs);
+
+        // Cloak of Fighting 1.0 [300] (+68 Damage) vs Cloak of Agility 0.4 [280] (+44 DEX)
+        let cloak_of_fighting = GearStats {
+            bonus_dam: 68,
+            ..Default::default()
+        };
+        let cloak_of_agility = GearStats {
+            dex: 44,
+            ..Default::default()
+        };
+
+        let fighting_score = score_stats_with(&cloak_of_fighting, &w);
+        let agility_score = score_stats_with(&cloak_of_agility, &w);
+        assert!(
+            fighting_score > agility_score,
+            "Expected Cloak of Fighting ({fighting_score:.1}) to outscore Cloak of Agility ({agility_score:.1}) in Agile / DEX PvE"
+        );
     }
 
     #[test]

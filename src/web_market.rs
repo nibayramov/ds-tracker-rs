@@ -12,6 +12,8 @@ pub struct WebListing {
     pub shop_name: String,
     pub town: String,
     pub loc_code: String,
+    /// All `(town, location_id)` branches listed for this shop in the search row.
+    pub branches: Vec<(String, i32)>,
     pub item_name: String,
     pub item_details: String,
     pub item_code: String,
@@ -198,20 +200,31 @@ pub fn search_goods(query: &str) -> Result<Vec<WebListing>, String> {
         let qty_cell = cells[4];
 
         let shop_name = extract_attr(shop_cell, "data-sort-value").unwrap_or_default();
-        let loc_code = extract_attr(shop_cell, "data-copy").unwrap_or_default();
-        let town = if let Some(br_pos) = shop_cell.find("<br>") {
-            let after_br = &shop_cell[br_pos + 4..];
-            let before_btn = after_br
-                .find("<button")
-                .map(|i| &after_br[..i])
-                .unwrap_or(after_br);
-            strip_tags(before_btn)
-                .trim_end_matches(['—', '-', ' '])
-                .trim()
-                .to_string()
-        } else {
-            String::new()
-        };
+        let branches = parse_shop_cell_branches(shop_cell);
+        let loc_code = branches
+            .first()
+            .map(|(_, lid)| format!("#{lid}"))
+            .or_else(|| extract_attr(shop_cell, "data-copy"))
+            .unwrap_or_default();
+        let town = branches
+            .first()
+            .map(|(t, _)| t.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| {
+                if let Some(br_pos) = shop_cell.find("<br>") {
+                    let after_br = &shop_cell[br_pos + 4..];
+                    let before_btn = after_br
+                        .find("<button")
+                        .map(|i| &after_br[..i])
+                        .unwrap_or(after_br);
+                    strip_tags(before_btn)
+                        .trim_end_matches(['—', '-', ' '])
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                }
+            });
 
         let item_code = extract_attr(item_cell, "data-copy").unwrap_or_default();
         let fallback_name = extract_attr(item_cell, "data-sort-value").unwrap_or_default();
@@ -252,6 +265,7 @@ pub fn search_goods(query: &str) -> Result<Vec<WebListing>, String> {
                 shop_name,
                 town,
                 loc_code,
+                branches,
                 item_name,
                 item_details,
                 item_code,
@@ -321,4 +335,67 @@ pub fn fetch_shop_locations() -> Result<std::collections::HashMap<String, Vec<(S
     }
 
     Ok(map)
+}
+
+/// Extract all `(town, location_id)` branches from a `shop-search` table's shop cell.
+pub(crate) fn parse_shop_cell_branches(shop_cell: &str) -> Vec<(String, i32)> {
+    let mut out = Vec::new();
+    for segment in shop_cell.split("<br>").skip(1) {
+        let Some(code) = extract_attr(segment, "data-copy") else {
+            continue;
+        };
+        let lid = code
+            .trim()
+            .trim_start_matches('#')
+            .parse::<i32>()
+            .unwrap_or(0);
+        if lid <= 0 {
+            continue;
+        }
+        let before_btn = segment
+            .find("<button")
+            .map(|i| &segment[..i])
+            .unwrap_or(segment);
+        let town = strip_tags(before_btn)
+            .trim_end_matches(['—', '–', '-', ' '])
+            .trim()
+            .to_string();
+        if !out.iter().any(|(_, existing)| *existing == lid) {
+            out.push((town, lid));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multi_branch_shop_cell() {
+        let cell = r##"data-sort-value="Gifts of bees">
+            <b><a href="https://darkswords.net/library/shop-map/233">Gifts of bees</a></b>
+            <br> City in Clouds — <button type="button" class="shop-copy" data-copy="#19596">#19596</button>
+            <br> New Arkijah Town — <button type="button" class="shop-copy" data-copy="#21951">#21951</button>
+            <br> Duplicate — <button type="button" class="shop-copy" data-copy="#21951">#21951</button>
+        </td>"##;
+        let branches = parse_shop_cell_branches(cell);
+        assert_eq!(
+            branches,
+            vec![
+                ("City in Clouds".to_string(), 19596),
+                ("New Arkijah Town".to_string(), 21951),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_single_branch_shop_cell() {
+        let cell = r##"data-sort-value="OLX">
+            <b><a href="https://darkswords.net/library/shop-map/1">OLX</a></b>
+            <br> City in Clouds — <button type="button" data-copy="#19592">#19592</button>
+        </td>"##;
+        let branches = parse_shop_cell_branches(cell);
+        assert_eq!(branches, vec![("City in Clouds".to_string(), 19592)]);
+    }
 }

@@ -17,7 +17,7 @@ use crate::ui::widgets::*;
 
 use super::visuals::{
     cmp_nonzero_u64, compact_back_bar, draw_price_item_icon, selectable_inspector_row,
-    INSPECTOR_WIDTH, PANE_GAP,
+    shop_branch_chip, INSPECTOR_WIDTH, PANE_GAP,
 };
 
 struct BagRow {
@@ -454,19 +454,22 @@ impl TrackerApp {
                             if r.soulbound {
                                 dash(ui);
                             } else if r.selected_buy_price > 0 {
-                                if r.selected_loc_id > 0 {
-                                    if loc_chip(ui, r.selected_loc_id)
-                                        .on_hover_text(format!(
-                                            "Go to #{} ({})",
-                                            r.selected_loc_id, r.selected_shop_name
-                                        ))
-                                        .clicked()
-                                    {
-                                        self.pending.push(UiAction::MoveTo(
-                                            r.selected_loc_id,
-                                            r.selected_shop_name.clone(),
-                                        ));
-                                    }
+                                let branches = self.ranked_shop_branches(
+                                    &r.selected_shop_name,
+                                    r.selected_loc_id,
+                                    &r.selected_town,
+                                    &[],
+                                );
+                                if let Some(lid) = shop_branch_chip(
+                                    ui,
+                                    ("bag_tbl", r.item.item_id, &r.selected_shop_name),
+                                    &r.selected_shop_name,
+                                    &branches,
+                                ) {
+                                    self.pending.push(UiAction::MoveTo(
+                                        lid,
+                                        r.selected_shop_name.clone(),
+                                    ));
                                 }
                                 let suffix = if r.buyer_count > 1 {
                                     format!(" (+{})", r.buyer_count - 1)
@@ -607,7 +610,12 @@ impl TrackerApp {
                                 % buyers.len();
                             for (i, b) in buyers.iter().enumerate() {
                                 let selected = i == cur_idx;
-                                let lid = self.resolve_location_id(b.location_id, &b.location);
+                                let branches = self.ranked_shop_branches(
+                                    &b.shop_name,
+                                    b.location_id,
+                                    &b.location,
+                                    &[],
+                                );
                                 let resp = selectable_inspector_row(ui, selected, BUY, |ui| {
                                     ui.horizontal(|ui| {
                                         label_nowrap(
@@ -618,7 +626,12 @@ impl TrackerApp {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if lid > 0 && loc_chip(ui, lid).clicked() {
+                                                if let Some(lid) = shop_branch_chip(
+                                                    ui,
+                                                    ("bag_insp", r.item.item_id, i, &b.shop_name),
+                                                    &b.shop_name,
+                                                    &branches,
+                                                ) {
                                                     self.pending.push(UiAction::MoveTo(
                                                         lid,
                                                         b.shop_name.clone(),
@@ -628,11 +641,18 @@ impl TrackerApp {
                                         );
                                     });
                                     ui.horizontal(|ui| {
-                                        let town = if b.location.is_empty() {
-                                            "Unknown town"
-                                        } else {
-                                            &b.location
-                                        };
+                                        let town = branches
+                                            .first()
+                                            .map(|br| br.town.as_str())
+                                            .filter(|t| !t.is_empty())
+                                            .or_else(|| {
+                                                if b.location.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(b.location.as_str())
+                                                }
+                                            })
+                                            .unwrap_or("Unknown town");
                                         label_trunc(ui, small(town, TEXT_FAINT));
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
@@ -687,6 +707,17 @@ impl TrackerApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for (i, stop) in stops.iter().enumerate() {
+                    let branches = self.ranked_shop_branches(
+                        &stop.shop_name,
+                        stop.loc_id,
+                        &stop.town,
+                        &[],
+                    );
+                    let display_town = branches
+                        .first()
+                        .map(|br| br.town.as_str())
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or(&stop.town);
                     card(ui, |ui| {
                         ui.horizontal(|ui| {
                             pill(ui, format!("Stop #{}", i + 1), TEAL);
@@ -697,13 +728,18 @@ impl TrackerApp {
                                     .strong()
                                     .color(TEXT),
                             );
-                            if !stop.town.is_empty() {
-                                label_trunc(ui, small(&stop.town, TEXT_DIM));
+                            if !display_town.is_empty() {
+                                label_trunc(ui, small(display_town, TEXT_DIM));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if stop.loc_id > 0 && loc_chip(ui, stop.loc_id).clicked() {
+                                if let Some(lid) = shop_branch_chip(
+                                    ui,
+                                    ("sell_route", i, &stop.shop_name),
+                                    &stop.shop_name,
+                                    &branches,
+                                ) {
                                     self.pending.push(UiAction::MoveTo(
-                                        stop.loc_id,
+                                        lid,
                                         stop.shop_name.clone(),
                                     ));
                                 }

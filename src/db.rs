@@ -115,7 +115,33 @@ CREATE TABLE IF NOT EXISTS mob_avatars (
     cache_key  TEXT PRIMARY KEY,
     image_data BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS guild_catalog (
+    guild_id    INTEGER PRIMARY KEY,
+    name        TEXT    NOT NULL,
+    parent_id   INTEGER NOT NULL DEFAULT 0,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    kind        INTEGER NOT NULL DEFAULT 0,
+    levels_text TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS shop_locations (
+    shop_key    TEXT    NOT NULL,
+    location_id INTEGER NOT NULL,
+    town        TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (shop_key, location_id)
+);
 "#;
+
+#[derive(Clone, Debug, Default)]
+pub struct CachedGuild {
+    pub id: i32,
+    pub name: String,
+    pub parent_id: Option<i32>,
+    pub sort_order: i32,
+    pub kind: u8,
+    pub level_descs: Vec<String>,
+}
 
 #[derive(Clone)]
 pub struct TrackerDb {
@@ -292,6 +318,76 @@ impl TrackerDb {
             let _ = conn.execute(
                 "INSERT OR IGNORE INTO mob_avatars (cache_key, image_data) VALUES (?1, ?2)",
                 params![cache_key, bytes],
+            );
+        });
+    }
+
+    // ── Guild Catalog & Level Descriptions Cache ────────────────────────────
+
+    pub fn load_guild_catalog(&self) -> HashMap<i32, CachedGuild> {
+        self.with_conn(|conn| {
+            let mut out = HashMap::new();
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT guild_id, name, parent_id, sort_order, kind, levels_text FROM guild_catalog",
+            ) else {
+                return out;
+            };
+            let Ok(rows) = stmt.query_map([], |row| {
+                let id: i32 = row.get(0)?;
+                let name: String = row.get(1)?;
+                let pid: i32 = row.get(2)?;
+                let sort_order: i32 = row.get(3)?;
+                let kind: i32 = row.get(4)?;
+                let levels_text: String = row.get(5)?;
+                Ok((id, name, pid, sort_order, kind, levels_text))
+            }) else {
+                return out;
+            };
+            for r in rows.flatten() {
+                let (id, name, pid, sort_order, kind, levels_text) = r;
+                let level_descs: Vec<String> = if levels_text.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    levels_text.split('\n').map(|s| s.to_string()).collect()
+                };
+                out.insert(
+                    id,
+                    CachedGuild {
+                        id,
+                        name,
+                        parent_id: if pid > 0 { Some(pid) } else { None },
+                        sort_order,
+                        kind: kind.clamp(0, 255) as u8,
+                        level_descs,
+                    },
+                );
+            }
+            out
+        })
+    }
+
+    pub fn upsert_guild_levels(&self, g: &CachedGuild) {
+        if g.id <= 0 || g.name.trim().is_empty() {
+            return;
+        }
+        let levels_text = g
+            .level_descs
+            .iter()
+            .map(|s| s.replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pid = g.parent_id.unwrap_or(0);
+        self.with_conn(|conn| {
+            let _ = conn.execute(
+                "INSERT INTO guild_catalog (guild_id, name, parent_id, sort_order, kind, levels_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(guild_id) DO UPDATE SET
+                    name = excluded.name,
+                    parent_id = excluded.parent_id,
+                    sort_order = excluded.sort_order,
+                    kind = excluded.kind,
+                    levels_text = CASE WHEN excluded.levels_text != '' THEN excluded.levels_text ELSE guild_catalog.levels_text END",
+                params![g.id, g.name, pid, g.sort_order, g.kind as i32, levels_text],
             );
         });
     }
@@ -965,6 +1061,45 @@ mod tests {
         // Re-opening is idempotent and does not fail
         drop(db);
         let _db2 = TrackerDb::open_at(db_path).unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guild_catalog_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("ds_tracker_guild_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = TrackerDb::open_at(dir.join("ds_tracker.db")).unwrap();
+
+        let entry = CachedGuild {
+            id: 6,
+            name: "School of Defense".into(),
+            parent_id: Some(9),
+            sort_order: 19,
+            kind: 0,
+            level_descs: vec![
+                "+ 3 AC".into(),
+                "+ 3 AC".into(),
+                "+ 3 AC  + 1 Sweeping Swing".into(),
+            ],
+        };
+        db.upsert_guild_levels(&entry);
+        let loaded = db.load_guild_catalog();
+        let got = loaded.get(&6).expect("cached guild should exist");
+        assert_eq!(got.name, "School of Defense");
+        assert_eq!(got.parent_id, Some(9));
+        assert_eq!(got.level_descs.len(), 3);
+        assert_eq!(got.level_descs[2], "+ 3 AC  + 1 Sweeping Swing");
+
+        // Upserting with empty level_descs must not wipe existing descriptions
+        let empty = CachedGuild {
+            level_descs: Vec::new(),
+            ..entry.clone()
+        };
+        db.upsert_guild_levels(&empty);
+        let reloaded = db.load_guild_catalog();
+        assert_eq!(reloaded.get(&6).unwrap().level_descs.len(), 3);
 
         let _ = fs::remove_dir_all(&dir);
     }

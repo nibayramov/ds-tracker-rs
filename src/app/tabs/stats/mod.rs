@@ -1,10 +1,12 @@
 //! Stats tab: comprehensive character & combat telemetry sheet.
 
 pub mod calc;
+pub mod guilds;
 mod panels;
 
 use eframe::egui::{self, Ui, Vec2};
 
+use crate::app::state::UiAction;
 use crate::app::tabs::gear::detect_build;
 use crate::app::TrackerApp;
 use crate::reader::GameSnapshot;
@@ -53,11 +55,17 @@ pub struct StatsUiState {
     pub subtab: StatsSubTab,
     pub scenario: StatsScenario,
     pub matrix_filter: StatMatrixFilter,
-    pub guild_search: String,
+    pub guilds_ui: guilds::GuildsUiState,
 }
 
 impl TrackerApp {
-    pub(crate) fn render_stats_tab(&mut self, ui: &mut Ui, snap: &GameSnapshot, wide: bool) {
+    pub(crate) fn render_stats_tab(
+        &mut self,
+        ui: &mut Ui,
+        snap: &GameSnapshot,
+        actions: &mut Vec<UiAction>,
+        wide: bool,
+    ) {
         let build = detect_build(snap);
         let tel = compute_telemetry(snap, &self.inventory_items, &self.stats_ui.scenario);
 
@@ -73,10 +81,12 @@ impl TrackerApp {
                 panels::render_stats_subtab_bar(ui, snap, &mut self.stats_ui.subtab);
 
                 if self.stats_ui.subtab == StatsSubTab::Guilds {
-                    panels::render_guilds_subtab(
+                    guilds::render_guilds_subtab(
                         ui,
                         snap,
-                        &mut self.stats_ui.guild_search,
+                        &mut self.stats_ui.guilds_ui,
+                        &self.guild_catalog,
+                        actions,
                         wide,
                     );
                     return;
