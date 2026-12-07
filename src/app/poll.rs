@@ -12,7 +12,7 @@ use super::state::{AppEvent, EventKind, PriceSubTab};
 use super::TrackerApp;
 use crate::db::{CachedGuild, CachedQuest};
 use crate::reader::{
-    aggregate_bag_items, find_darkswords_pid, is_vk_down, send_key_g, DarkSwordsReader, GuildKind,
+    aggregate_bag_items, find_darkswords_pid, is_vk_down, DarkSwordsReader, GuildKind,
     LocationInfo, QuestInfo, QuestStatus, TargetInfo,
 };
 use crate::web_market::{self, WebListing};
@@ -234,11 +234,11 @@ impl TrackerApp {
                     let moved = snap.location.location_id != 0
                         && snap.location.location_id != self.last_loc_id;
 
-                    if self.auto_collect {
+                    if self.auto_collect && !snap.ground_items.is_empty() {
                         let timer_due = self.last_collect.elapsed()
                             >= Duration::from_millis(self.auto_collect_ms);
                         if moved || timer_due {
-                            if send_key_g(r.pid()) {
+                            if r.signal_collect_ground_item(0) {
                                 self.collect_count += 1;
                                 self.last_collect = Instant::now();
                             }
@@ -1004,6 +1004,44 @@ impl TrackerApp {
                     self.mob_avatars.register_live_bytes(ctx, &t.label, ver, bytes);
                 });
             }
+        }
+    }
+
+    pub(crate) fn register_live_ground_images(&mut self, ctx: &egui::Context) {
+        let (Some(ref reader), Some(ref snap)) = (&self.reader, &self.snapshot) else {
+            return;
+        };
+        if self.ground_textures.len() > 128 {
+            let active: std::collections::HashSet<&str> = snap
+                .ground_items
+                .iter()
+                .map(|g| g.image_key.as_str())
+                .collect();
+            self.ground_textures
+                .retain(|k, _| active.contains(k.as_str()));
+        }
+        for g in &snap.ground_items {
+            let current_ver = self
+                .ground_textures
+                .get(&g.image_key)
+                .map(|(v, _)| *v)
+                .unwrap_or(0);
+            reader.with_cached_ground_image(&g.image_key, |ver, bytes| {
+                if ver > current_ver {
+                    if let Ok(img) = image::load_from_memory(bytes) {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color_img =
+                            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        let tex = ctx.load_texture(
+                            format!("ground_item_{}", g.image_key),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.ground_textures.insert(g.image_key.clone(), (ver, tex));
+                    }
+                }
+            });
         }
     }
 }

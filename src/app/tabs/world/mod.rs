@@ -6,15 +6,16 @@
 
 mod cache;
 mod drops;
+mod map;
 mod mobs;
 mod territories;
 mod visuals;
 
 pub(crate) use cache::{UnifiedTerritory, WorldIndexCache};
-pub(crate) use visuals::{
-    draw_territory_level_bar, draw_territory_map, format_level_range, level_difficulty_color,
-    TileMarker,
+pub(crate) use map::{
+    draw_territory_level_bar, draw_territory_map, TileMarker, MAP_CHAMBER_SWATCH,
 };
+pub(crate) use visuals::{format_level_range, level_difficulty_color};
 
 use std::collections::HashSet;
 

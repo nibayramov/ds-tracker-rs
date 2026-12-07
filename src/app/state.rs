@@ -265,6 +265,8 @@ pub enum UiAction {
     MoveTo(i32, String),
     /// Click (select) a target in the current room by index.
     ClickTarget(usize),
+    /// Pick up an item/corpse on the ground by 0-based GroundPanel index.
+    CollectGround(usize),
     /// Switch to another top-level tab.
     OpenTab(ActiveTab),
     /// Open a territory directly in World Codex -> Territories.

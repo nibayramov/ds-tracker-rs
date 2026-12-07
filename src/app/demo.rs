@@ -344,6 +344,7 @@ pub fn install(app: &mut TrackerApp) {
             TargetInfo { index: 3, entity_id: -103, is_mob: true, level: 35, label: "Wild Boar".into(), click_x: 0, click_y: 0 },
             TargetInfo { index: 4, entity_id: 42, is_mob: false, level: 0, label: "pers Thoran".into(), click_x: 0, click_y: 0 },
         ],
+        ground_items: Vec::new(),
         selected_entity_id: 0,
         dblclick_attack_blocked: false,
     };

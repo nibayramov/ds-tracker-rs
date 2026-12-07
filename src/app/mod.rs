@@ -150,6 +150,8 @@ pub struct TrackerApp {
     item_icons: item_icons::ItemIconCache,
     /// Async in-game 75×100 mob portrait cache (`flow.darkswords.net/darkswords/avatars/{id}.jpg` + live memory).
     mob_avatars: mob_avatars::MobAvatarCache,
+    /// Live memory-captured `GroundPanel` item/corpse sprites (`image_key -> (version, texture)`).
+    pub(crate) ground_textures: HashMap<String, (u64, egui::TextureHandle)>,
 }
 
 impl TrackerApp {
@@ -288,6 +290,7 @@ impl TrackerApp {
             demo,
             item_icons,
             mob_avatars,
+            ground_textures: HashMap::new(),
         };
         if demo {
             demo::install(&mut app);
@@ -313,6 +316,7 @@ impl TrackerApp {
         ];
         let mut move_dirs: Vec<MoveDirection> = Vec::new();
         let mut send_enter = false;
+        let mut send_collect = false;
         let wants_kb = ctx.wants_keyboard_input();
         ctx.input(|i| {
             if i.modifiers.command {
@@ -340,15 +344,21 @@ impl TrackerApp {
                 if i.key_pressed(Key::Enter) {
                     send_enter = true;
                 }
+                if i.key_pressed(Key::G) {
+                    send_collect = true;
+                }
             }
         });
-        if !move_dirs.is_empty() || send_enter {
+        if !move_dirs.is_empty() || send_enter || send_collect {
             if let Some(reader) = &self.reader {
                 for dir in move_dirs {
                     reader.signal_move(dir);
                 }
                 if send_enter {
                     reader.signal_enter();
+                }
+                if send_collect {
+                    reader.signal_collect();
                 }
             }
         }
@@ -368,6 +378,15 @@ impl TrackerApp {
                             self.selected_target = i;
                             if let Some(reader) = &self.reader {
                                 reader.signal_target(i);
+                            }
+                        }
+                    }
+                }
+                UiAction::CollectGround(i) => {
+                    if let Some(s) = &self.snapshot {
+                        if s.ground_items.get(i).is_some() {
+                            if let Some(reader) = &self.reader {
+                                reader.signal_collect_ground_item(i);
                             }
                         }
                     }
@@ -430,6 +449,7 @@ impl eframe::App for TrackerApp {
         self.item_icons.poll(ctx);
         self.mob_avatars.poll(ctx);
         self.register_live_mob_portraits(ctx);
+        self.register_live_ground_images(ctx);
         let repaint_ms = if self.demo { 1000 } else { effective_poll_ms };
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 

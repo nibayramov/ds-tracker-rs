@@ -564,6 +564,18 @@ pub struct QuestInfo {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct GroundItemInfo {
+    pub index: usize,
+    pub entity_id: i32,
+    pub amount: i32,
+    pub extra_id: u32,
+    pub label: String,
+    pub image_key: String,
+    pub click_x: i32,
+    pub click_y: i32,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GameSnapshot {
     pub name: String,
     pub level: i32,
@@ -583,6 +595,7 @@ pub struct GameSnapshot {
     pub quests: Vec<QuestInfo>,
     pub target_hwnd: u32,
     pub targets: Vec<TargetInfo>,
+    pub ground_items: Vec<GroundItemInfo>,
     pub selected_entity_id: i32,
     pub dblclick_attack_blocked: bool,
 }
@@ -757,6 +770,7 @@ pub struct DarkSwordsReader {
     gear_cache: RefCell<HashMap<(i32, i32), CachedGearMeta>>,
     gear_image_cache: RefCell<HashMap<i32, CachedSlotImage>>,
     mob_image_cache: RefCell<HashMap<String, CachedSlotImage>>,
+    ground_image_cache: RefCell<HashMap<String, CachedSlotImage>>,
     last_inv_sig: RefCell<u64>,
     chat_seeded: Cell<bool>,
     last_chat_run_ptr: Cell<u32>,
@@ -797,6 +811,7 @@ impl DarkSwordsReader {
             gear_cache: RefCell::new(HashMap::new()),
             gear_image_cache: RefCell::new(HashMap::new()),
             mob_image_cache: RefCell::new(HashMap::new()),
+            ground_image_cache: RefCell::new(HashMap::new()),
             last_inv_sig: RefCell::new(0),
             chat_seeded: Cell::new(false),
             last_chat_run_ptr: Cell::new(0),
@@ -1046,6 +1061,47 @@ impl DarkSwordsReader {
     /// (open shops, portals, NPC dialogs, etc.) without stealing focus.
     pub fn signal_enter(&self) -> bool {
         self.signal_main_key(0x0D, 0x1C, false)
+    }
+
+    /// Forward `G` (`0x47`) to `TMainForm`'s `HWND` to trigger `GetAllAction` (`"gta"`)
+    /// while the user is physically pressing `G` in `ds-tracker-rs`, without stealing focus.
+    pub fn signal_collect(&self) -> bool {
+        self.signal_main_key(0x47, 0x22, false)
+    }
+
+    /// Pick up the `ground_index`-th item in `GroundPanel` (`[TMainForm + 0x6E4]`) without
+    /// requiring game focus, cursor movement, or physical key hold.
+    ///
+    /// Posts `WM_LBUTTONDBLCLK` to `GroundPanel.FHandle` (`+0x180`) at the item's hit-test
+    /// center (`+0x1C..+0x28`), which invokes `GroundPanelDblClick` -> `GetAction.Execute()`.
+    pub fn signal_collect_ground_item(&self, ground_index: usize) -> bool {
+        let Some(&main_form) = self.globals.get("TMainForm") else {
+            return false;
+        };
+        let ground_panel = self.read_u32(main_form + 0x6E4);
+        if ground_panel == 0 {
+            return false;
+        }
+        let ground_hwnd = self.read_u32(ground_panel + 0x180) as usize as HWND;
+        let tlist = self.read_u32(ground_panel + 0x228);
+        if ground_hwnd.is_null() || tlist == 0 {
+            return false;
+        }
+        let flist = self.read_u32(tlist + 4);
+        let fcount = self.read_u32(tlist + 8) as usize;
+        if ground_index >= fcount || fcount > 50 || flist == 0 {
+            return false;
+        }
+        let item_ptr = self.read_u32(flist + (ground_index as u32) * 4);
+        if item_ptr == 0 {
+            return false;
+        }
+        let (cx, cy) = self.read_target_hit_center(item_ptr);
+        let lparam = ((cy as u32 & 0xFFFF) << 16 | (cx as u32 & 0xFFFF)) as isize;
+        unsafe {
+            PostMessageW(ground_hwnd, WM_LBUTTONDBLCLK, 0, lparam);
+        }
+        true
     }
 
     /// Read the hit-test center of a `TdsPlayerItem` using `[item + 0x1C..+0x2C]` (`TRect` checked
@@ -2299,6 +2355,16 @@ impl DarkSwordsReader {
         cache.get(&key).map(|e| f(e.version, &e.bytes))
     }
 
+    /// Borrow cached raw ground-item sprite `(version, bytes)` captured from `GroundPanel` memory.
+    pub fn with_cached_ground_image<R>(
+        &self,
+        image_key: &str,
+        f: impl FnOnce(u64, &[u8]) -> R,
+    ) -> Option<R> {
+        let cache = self.ground_image_cache.borrow();
+        cache.get(image_key).map(|e| f(e.version, &e.bytes))
+    }
+
     pub fn read_gear(&self) -> Vec<GearItem> {
         let mut raw_slots: Vec<(u8, String, i32, i32, i32)> = Vec::new();
         let Some(&inv_form) = self.globals.get("TInventoryForm") else {
@@ -2649,6 +2715,51 @@ impl DarkSwordsReader {
                 }
             }
         }
+        // Items / corpses on the ground (TMainForm + 0x6E4 -> GroundPanel, TdsTrupItem list)
+        let mut ground_items = Vec::new();
+        let ground_panel = self.read_u32(main_form + 0x6E4);
+        if ground_panel != 0 {
+            let tlist = self.read_u32(ground_panel + 0x228);
+            if tlist != 0 {
+                let flist = self.read_u32(tlist + 4);
+                let fcount = self.read_u32(tlist + 8) as usize;
+                if fcount > 0 && fcount <= 50 && flist != 0 {
+                    let raw = self.read_mem(flist, fcount * 4);
+                    let mut ground_cache = self.ground_image_cache.borrow_mut();
+                    for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+                        let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        if p < 0x10000 {
+                            continue;
+                        }
+                        let (click_x, click_y) = self.read_target_hit_center(p);
+                        let entity_id = self.read_i32(p + 0x34);
+                        let amount = self.read_i32(p + 0x40);
+                        let extra_id = self.read_u32(p + 0x44);
+                        let label = self
+                            .read_wstr(self.read_u32(p + 0x70))
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                self.read_wstr(self.read_u32(p + 0x2C))
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or_else(|| format!("Ground #{}", idx + 1));
+                        let image_key = format!("g:{entity_id}:{extra_id}:{label}");
+                        self.refresh_slot_image(&mut ground_cache, image_key.clone(), p);
+                        ground_items.push(GroundItemInfo {
+                            index: idx + 1,
+                            entity_id,
+                            amount,
+                            extra_id,
+                            label,
+                            image_key,
+                            click_x,
+                            click_y,
+                        });
+                    }
+                }
+            }
+        }
+
         // TMainForm + 0x73C -> dsButton18 (AGRAction toggle); +0x22A != 0 blocks double-click attack
         let agr_btn = self.read_u32(main_form + 0x73C);
         let dblclick_attack_blocked = agr_btn != 0
@@ -2746,6 +2857,7 @@ impl DarkSwordsReader {
             quests,
             target_hwnd,
             targets,
+            ground_items,
             selected_entity_id,
             dblclick_attack_blocked,
         })

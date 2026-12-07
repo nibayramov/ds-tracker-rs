@@ -16,9 +16,10 @@ use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
 use super::cache::{DropSource, UnifiedMob};
+use super::map::draw_territory_map;
 use super::visuals::{
-    draw_drop_sprite, draw_mob_portrait, draw_territory_map, format_level_range,
-    level_difficulty_color, temperament_color, world_empty_state,
+    draw_drop_sprite, draw_mob_portrait, format_level_range, level_difficulty_color,
+    temperament_color, world_empty_state,
 };
 use super::{LiveWorldCtx, WorldNavAction, INSPECTOR_WIDTH, PANE_GAP};
 
@@ -709,7 +710,7 @@ impl TrackerApp {
                             if !primary_terr.tiles.is_empty() {
                                 let map_w = (ui.available_width() - 4.0).max(160.0);
                                 let (mr, _) = ui.allocate_exact_size(
-                                    Vec2::new(map_w, 168.0),
+                                    Vec2::new(map_w, 188.0),
                                     Sense::hover(),
                                 );
                                 let spawn_z = mob

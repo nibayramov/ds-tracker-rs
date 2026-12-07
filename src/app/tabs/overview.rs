@@ -8,7 +8,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2,
 };
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::app::mob_avatars::MobAvatarCache;
 use crate::app::session::{format_compact, format_duration, SessionTracker};
@@ -17,7 +17,7 @@ use crate::app::tabs::gear::detect_build;
 use crate::app::tabs::quests::RegionEntry;
 use crate::app::tabs::world::{
     draw_territory_level_bar, draw_territory_map, format_level_range, level_difficulty_color,
-    TileMarker, UnifiedTerritory,
+    TileMarker, UnifiedTerritory, MAP_CHAMBER_SWATCH,
 };
 use crate::app::TrackerApp;
 use crate::bestiary::BestiaryDb;
@@ -263,6 +263,12 @@ impl TrackerApp {
                                             &mut self.mob_avatars,
                                             &mut self.pending,
                                         );
+                                        render_ground_card(
+                                            ui,
+                                            snap,
+                                            &self.ground_textures,
+                                            &mut self.pending,
+                                        );
                                         render_active_quests_card(
                                             ui,
                                             snap,
@@ -289,6 +295,12 @@ impl TrackerApp {
                                 self.selected_target,
                                 &self.bestiary_db,
                                 &mut self.mob_avatars,
+                                &mut self.pending,
+                            );
+                            render_ground_card(
+                                ui,
+                                snap,
+                                &self.ground_textures,
                                 &mut self.pending,
                             );
                             render_active_quests_card(
@@ -1062,7 +1074,7 @@ fn render_location_card(
                 }
 
                 let map_w = ui.available_width().max(180.0);
-                let default_h = if wide { 216.0 } else { 184.0 };
+                let default_h = if wide { 236.0 } else { 200.0 };
                 let map_h = if overview_ui.map_height > 0.0 {
                     overview_ui.map_height.clamp(120.0, 560.0)
                 } else {
@@ -1126,7 +1138,7 @@ fn render_location_card(
                     for (col, lbl) in [
                         (TEAL, "You"),
                         (AMBER, "Mob"),
-                        (mix(BORDER_HI, BLUE, 0.45), "Tile"),
+                        (MAP_CHAMBER_SWATCH, "Room"),
                     ] {
                         legend_dot(ui, col, lbl);
                     }
@@ -1304,6 +1316,127 @@ fn render_targets_card(
     );
     if attack_first {
         actions.push(UiAction::ClickTarget(0));
+    }
+}
+
+fn render_ground_card(
+    ui: &mut Ui,
+    snap: &GameSnapshot,
+    ground_textures: &HashMap<String, (u64, egui::TextureHandle)>,
+    actions: &mut Vec<UiAction>,
+) {
+    let title = format!("On Ground ({})", snap.ground_items.len());
+    let mut collect_first = false;
+    card_titled(
+        ui,
+        &title,
+        |ui| {
+            if !snap.ground_items.is_empty()
+                && ghost_button(ui, format!("{} Collect (G)", icons::PACKAGE), GREEN)
+                    .on_hover_text(
+                        "Pick up the first item on the ground (or press G while focused here to collect all)",
+                    )
+                    .clicked()
+            {
+                collect_first = true;
+            }
+        },
+        |ui| {
+            if snap.ground_items.is_empty() {
+                ui.horizontal(|ui| {
+                    label_nowrap(
+                        ui,
+                        RichText::new(icons::PACKAGE).size(13.0).color(TEXT_FAINT),
+                    );
+                    label_nowrap(ui, small("Nothing on the ground", TEXT_DIM));
+                });
+                return;
+            }
+
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (i, g) in snap.ground_items.iter().enumerate() {
+                let is_corpse = g.entity_id < 0;
+                let frame_resp = egui::Frame::NONE
+                    .fill(Color32::from_rgb(0x1A, 0x1D, 0x26))
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            pill(ui, format!("{}", g.index), TEXT_DIM);
+
+                            if let Some((_, tex)) = ground_textures.get(&g.image_key) {
+                                let (img_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::hover());
+                                ui.painter().image(
+                                    tex.id(),
+                                    img_rect,
+                                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().rect_stroke(
+                                    img_rect,
+                                    CornerRadius::same(4),
+                                    Stroke::new(1.0_f32, BORDER_HI),
+                                    StrokeKind::Inside,
+                                );
+                            } else {
+                                let icon = if is_corpse {
+                                    icons::SKULL
+                                } else {
+                                    icons::PACKAGE
+                                };
+                                label_nowrap(
+                                    ui,
+                                    RichText::new(icon)
+                                        .size(13.0)
+                                        .color(if is_corpse { AMBER } else { GREEN }),
+                                );
+                            }
+
+                            label_trunc(
+                                ui,
+                                RichText::new(&g.label)
+                                    .color(Color32::from_rgb(0xD2, 0xD7, 0xE2)),
+                            );
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !is_corpse && g.amount > 1 {
+                                    pill(ui, format!("x{}", g.amount), GOLD);
+                                } else if is_corpse {
+                                    pill(ui, "Corpse", TEXT_DIM);
+                                }
+                            });
+                        });
+                    })
+                    .response;
+
+                let interact = ui.interact(
+                    frame_resp.rect,
+                    ui.make_persistent_id(("ground_row", i)),
+                    Sense::click(),
+                );
+                if interact.hovered() {
+                    ui.painter().rect_stroke(
+                        frame_resp.rect,
+                        CornerRadius::same(7),
+                        Stroke::new(1.0_f32, mix(BORDER_HI, GREEN, 0.5)),
+                        StrokeKind::Inside,
+                    );
+                }
+                if interact
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!("Click to collect [{}] {}", g.index, g.label))
+                    .clicked()
+                {
+                    actions.push(UiAction::CollectGround(i));
+                }
+            }
+        },
+    );
+    if collect_first {
+        actions.push(UiAction::CollectGround(0));
     }
 }
 

@@ -18,9 +18,10 @@ use crate::ui::widgets::*;
 use std::collections::BTreeSet;
 
 use super::cache::UnifiedTerritory;
+use super::map::{draw_territory_level_bar, draw_territory_map, TileMarker, MAP_CHAMBER_SWATCH};
 use super::visuals::{
-    draw_drop_sprite, draw_mob_portrait, draw_territory_level_bar, draw_territory_map,
-    format_level_range, level_difficulty_color, world_empty_state, TileMarker,
+    draw_drop_sprite, draw_mob_portrait, format_level_range, level_difficulty_color,
+    world_empty_state,
 };
 use super::{LiveWorldCtx, WorldNavAction, INSPECTOR_WIDTH, PANE_GAP};
 
@@ -433,7 +434,7 @@ impl TrackerApp {
 
                     // Interactive (x, y) Territory Map
                     let map_w = (ui.available_width() - 4.0).max(180.0);
-                    let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, 236.0), Sense::hover());
+                    let (mr, _) = ui.allocate_exact_size(Vec2::new(map_w, 268.0), Sense::hover());
                     if let Some((tid, tname)) = draw_territory_map(
                         ui,
                         mr,
@@ -469,7 +470,7 @@ impl TrackerApp {
                             (TEAL, "You"),
                             (AMBER, "Mob spawn"),
                             (GOLD, "Hovered mob"),
-                            (mix(BORDER_HI, BLUE, 0.45), "Tile"),
+                            (MAP_CHAMBER_SWATCH, "Room"),
                         ];
                         for (col, lbl) in legend {
                             legend_dot(ui, col, lbl);
