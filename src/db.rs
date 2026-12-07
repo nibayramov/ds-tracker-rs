@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::bestiary::mob_variant_key;
 use crate::world_db::strip_mob_flags;
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS locations (
     location_name TEXT    NOT NULL,
     x             INTEGER NOT NULL DEFAULT 0,
     y             INTEGER NOT NULL DEFAULT 0,
+    z             INTEGER NOT NULL DEFAULT 0,
     region        TEXT    NOT NULL DEFAULT '',
     kingdom       TEXT    NOT NULL DEFAULT '',
     world         TEXT    NOT NULL DEFAULT '',
@@ -131,6 +132,24 @@ CREATE TABLE IF NOT EXISTS shop_locations (
     town        TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (shop_key, location_id)
 );
+
+CREATE TABLE IF NOT EXISTS quests (
+    quest_id             INTEGER PRIMARY KEY,
+    name                 TEXT    NOT NULL,
+    quest_type           INTEGER NOT NULL DEFAULT 0,
+    status               INTEGER NOT NULL DEFAULT 0,
+    current_count        INTEGER NOT NULL DEFAULT 0,
+    required_count       INTEGER NOT NULL DEFAULT 0,
+    tracked              INTEGER NOT NULL DEFAULT 0,
+    target_loc_or_region INTEGER NOT NULL DEFAULT 0,
+    description          TEXT    NOT NULL DEFAULT '',
+    target_name          TEXT    NOT NULL DEFAULT '',
+    reward               TEXT    NOT NULL DEFAULT '',
+    display_text         TEXT    NOT NULL DEFAULT '',
+    user_pinned          INTEGER NOT NULL DEFAULT 0,
+    user_notes           TEXT    NOT NULL DEFAULT '',
+    last_seen            INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 #[derive(Clone, Debug, Default)]
@@ -141,6 +160,25 @@ pub struct CachedGuild {
     pub sort_order: i32,
     pub kind: u8,
     pub level_descs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CachedQuest {
+    pub quest_id: i32,
+    pub name: String,
+    pub quest_type: i32,
+    pub status: i32,
+    pub current_count: i32,
+    pub required_count: i32,
+    pub tracked: bool,
+    pub target_loc_or_region: i32,
+    pub description: String,
+    pub target_name: String,
+    pub reward: String,
+    pub display_text: String,
+    pub user_pinned: bool,
+    pub user_notes: String,
+    pub last_seen: i64,
 }
 
 #[derive(Clone)]
@@ -391,6 +429,118 @@ impl TrackerDb {
             );
         });
     }
+
+    pub fn load_quests(&self) -> HashMap<i32, CachedQuest> {
+        self.with_conn(|c| {
+            let mut out = HashMap::new();
+            let Ok(mut stmt) = c.prepare(
+                "SELECT quest_id, name, quest_type, status, current_count, required_count,
+                        tracked, target_loc_or_region, description, target_name, reward,
+                        display_text, user_pinned, user_notes, last_seen
+                 FROM quests",
+            ) else {
+                return out;
+            };
+            let Ok(rows) = stmt.query_map([], |r| {
+                Ok(CachedQuest {
+                    quest_id: r.get(0)?,
+                    name: r.get(1)?,
+                    quest_type: r.get(2)?,
+                    status: r.get(3)?,
+                    current_count: r.get(4)?,
+                    required_count: r.get(5)?,
+                    tracked: r.get::<_, i32>(6)? != 0,
+                    target_loc_or_region: r.get(7)?,
+                    description: r.get(8)?,
+                    target_name: r.get(9)?,
+                    reward: r.get(10)?,
+                    display_text: r.get(11)?,
+                    user_pinned: r.get::<_, i32>(12)? != 0,
+                    user_notes: r.get(13)?,
+                    last_seen: r.get(14)?,
+                })
+            }) else {
+                return out;
+            };
+            for row in rows.flatten() {
+                out.insert(row.quest_id, row);
+            }
+            out
+        })
+    }
+
+    pub fn upsert_quests(&self, quests: &[CachedQuest]) {
+        if quests.is_empty() {
+            return;
+        }
+        self.with_conn(|c| {
+            let Ok(tx) = c.unchecked_transaction() else {
+                return;
+            };
+            {
+                let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO quests (
+                        quest_id, name, quest_type, status, current_count, required_count,
+                        tracked, target_loc_or_region, description, target_name, reward,
+                        display_text, user_pinned, user_notes, last_seen
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     ON CONFLICT(quest_id) DO UPDATE SET
+                        name = excluded.name,
+                        quest_type = excluded.quest_type,
+                        status = excluded.status,
+                        current_count = excluded.current_count,
+                        required_count = excluded.required_count,
+                        tracked = excluded.tracked,
+                        target_loc_or_region = CASE WHEN excluded.target_loc_or_region != 0 THEN excluded.target_loc_or_region ELSE quests.target_loc_or_region END,
+                        description = CASE WHEN excluded.description != '' THEN excluded.description ELSE quests.description END,
+                        target_name = CASE WHEN excluded.target_name != '' THEN excluded.target_name ELSE quests.target_name END,
+                        reward = CASE WHEN excluded.reward != '' THEN excluded.reward ELSE quests.reward END,
+                        display_text = CASE WHEN excluded.display_text != '' THEN excluded.display_text ELSE quests.display_text END,
+                        last_seen = excluded.last_seen",
+                ) else {
+                    return;
+                };
+                for q in quests {
+                    let _ = stmt.execute(params![
+                        q.quest_id,
+                        q.name,
+                        q.quest_type,
+                        q.status,
+                        q.current_count,
+                        q.required_count,
+                        q.tracked as i32,
+                        q.target_loc_or_region,
+                        q.description,
+                        q.target_name,
+                        q.reward,
+                        q.display_text,
+                        q.user_pinned as i32,
+                        q.user_notes,
+                        q.last_seen,
+                    ]);
+                }
+            }
+            let _ = tx.commit();
+        });
+    }
+
+    pub fn set_quest_pinned(&self, quest_id: i32, pinned: bool) {
+        self.with_conn(|c| {
+            let _ = c.execute(
+                "UPDATE quests SET user_pinned = ?2 WHERE quest_id = ?1",
+                params![quest_id, pinned as i32],
+            );
+        });
+    }
+
+    pub fn set_quest_notes(&self, quest_id: i32, notes: &str) {
+        self.with_conn(|c| {
+            let _ = c.execute(
+                "UPDATE quests SET user_notes = ?2 WHERE quest_id = ?1",
+                params![quest_id, notes],
+            );
+        });
+    }
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -399,6 +549,12 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if ver < 2 {
         let _ = conn.execute(
             "ALTER TABLE locations ADD COLUMN marker INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+    }
+    if ver < 3 {
+        let _ = conn.execute(
+            "ALTER TABLE locations ADD COLUMN z INTEGER NOT NULL DEFAULT 0",
             [],
         );
     }
@@ -1102,5 +1258,55 @@ mod tests {
         assert_eq!(reloaded.get(&6).unwrap().level_descs.len(), 3);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quests_cache_preserves_details_and_notes() {
+        let db = TrackerDb::open_in_memory();
+        let full = CachedQuest {
+            quest_id: 356,
+            name: "Spirit of Five Spheres (Black)".into(),
+            quest_type: 2,
+            status: 1,
+            current_count: 0,
+            required_count: 1,
+            tracked: true,
+            target_loc_or_region: 525,
+            description: "Collect five spheres.".into(),
+            target_name: "Sealed Bottle".into(),
+            reward: "1 Sphere Spirit Bottle".into(),
+            display_text: "Collected 0 of 1".into(),
+            user_pinned: false,
+            user_notes: String::new(),
+            last_seen: 1000,
+        };
+        db.upsert_quests(&[full.clone()]);
+        db.set_quest_pinned(356, true);
+        db.set_quest_notes(356, "Talk to Morter");
+
+        // Later poll where details_loaded == false (empty strings) must preserve details, pin, and notes.
+        let partial = CachedQuest {
+            current_count: 1,
+            status: 2,
+            description: String::new(),
+            target_name: String::new(),
+            reward: String::new(),
+            display_text: String::new(),
+            user_pinned: false,
+            user_notes: String::new(),
+            last_seen: 2000,
+            ..full
+        };
+        db.upsert_quests(&[partial]);
+
+        let loaded = db.load_quests();
+        let got = loaded.get(&356).expect("quest 356 should exist");
+        assert_eq!(got.current_count, 1);
+        assert_eq!(got.status, 2);
+        assert_eq!(got.description, "Collect five spheres.");
+        assert_eq!(got.target_name, "Sealed Bottle");
+        assert_eq!(got.reward, "1 Sphere Spirit Bottle");
+        assert!(got.user_pinned);
+        assert_eq!(got.user_notes, "Talk to Morter");
     }
 }

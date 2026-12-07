@@ -10,10 +10,10 @@ use eframe::egui;
 
 use super::state::{AppEvent, EventKind, PriceSubTab};
 use super::TrackerApp;
-use crate::db::CachedGuild;
+use crate::db::{CachedGuild, CachedQuest};
 use crate::reader::{
     aggregate_bag_items, find_darkswords_pid, is_vk_down, send_key_g, DarkSwordsReader, GuildKind,
-    LocationInfo,
+    LocationInfo, QuestStatus,
 };
 use crate::web_market::{self, WebListing};
 use crate::world_db::TrackedLocation;
@@ -168,7 +168,7 @@ impl TrackerApp {
 
         if let Some(ref r) = self.reader {
             match r.snapshot() {
-                Some(snap) => {
+                Some(mut snap) => {
                     self.last_read_us = t0.elapsed().as_micros();
                     self.status = format!("Live (PID {}) • {} µs", r.pid(), self.last_read_us);
 
@@ -267,8 +267,22 @@ impl TrackerApp {
                     if self.last_shop_poll.elapsed() >= Duration::from_millis(500) {
                         self.last_shop_poll = Instant::now();
                         self.world_db.ingest_codex_drops(&r.read_known_drops());
-                        if !self.world_db.map_tiles_loaded() {
-                            self.world_db.ingest_map_tiles(&r.read_map_tiles());
+                        if !self.world_db.map_tiles_loaded() || self.region_id_map.is_empty() {
+                            let tiles = r.read_map_tiles();
+                            for t in &tiles {
+                                if t.region_id > 0 && !t.region.is_empty() {
+                                    self.region_id_map.entry(t.region_id).or_insert_with(|| {
+                                        super::tabs::quests::RegionEntry {
+                                            region: t.region.clone(),
+                                            kingdom: t.kingdom.clone(),
+                                            entry_loc_id: t.location_id,
+                                        }
+                                    });
+                                }
+                            }
+                            if !self.world_db.map_tiles_loaded() {
+                                self.world_db.ingest_map_tiles(&tiles);
+                            }
                         }
                         if let Some(shop) = r.read_shop() {
                             let loc_label = if snap.location.location_name.is_empty() {
@@ -460,6 +474,88 @@ impl TrackerApp {
                                     "All guild descriptions synced and cached locally",
                                 );
                             }
+                        }
+                    }
+
+                    // Sync live quests into SQLite cache & notify on newly completed quests
+                    if !snap.quests.is_empty() {
+                        let now_secs = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let mut dirty = Vec::new();
+                        let mut newly_ready: Vec<String> = Vec::new();
+                        for q in &mut snap.quests {
+                            let prev = self.quest_cache.get(&q.quest_id);
+                            if let Some(p) = prev {
+                                if p.status == QuestStatus::InProgress.to_raw()
+                                    && q.status == QuestStatus::ReadyToTurnIn
+                                {
+                                    newly_ready.push(q.name.clone());
+                                }
+                                // Hydrate missing details from SQLite cache when game hasn't loaded them yet
+                                if q.description.is_empty() && !p.description.is_empty() {
+                                    q.description = p.description.clone();
+                                }
+                                if q.target_name.is_empty() && !p.target_name.is_empty() {
+                                    q.target_name = p.target_name.clone();
+                                }
+                                if q.reward.is_empty() && !p.reward.is_empty() {
+                                    q.reward = p.reward.clone();
+                                }
+                                if q.target_loc_or_region == 0 && p.target_loc_or_region != 0 {
+                                    q.target_loc_or_region = p.target_loc_or_region;
+                                }
+                            }
+                            let (user_pinned, user_notes) = prev
+                                .map(|p| (p.user_pinned, p.user_notes.clone()))
+                                .unwrap_or_default();
+                            let candidate = CachedQuest {
+                                quest_id: q.quest_id,
+                                name: q.name.clone(),
+                                quest_type: q.quest_type.to_raw(),
+                                status: q.status.to_raw(),
+                                current_count: q.current_count,
+                                required_count: q.required_count,
+                                tracked: q.tracked,
+                                target_loc_or_region: q.target_loc_or_region,
+                                description: q.description.clone(),
+                                target_name: q.target_name.clone(),
+                                reward: q.reward.clone(),
+                                display_text: q.display_text.clone(),
+                                user_pinned,
+                                user_notes,
+                                last_seen: now_secs,
+                            };
+                            let changed = match prev {
+                                None => true,
+                                Some(p) => {
+                                    p.name != candidate.name
+                                        || p.quest_type != candidate.quest_type
+                                        || p.status != candidate.status
+                                        || p.current_count != candidate.current_count
+                                        || p.required_count != candidate.required_count
+                                        || p.tracked != candidate.tracked
+                                        || p.target_loc_or_region != candidate.target_loc_or_region
+                                        || p.description != candidate.description
+                                        || p.target_name != candidate.target_name
+                                        || p.reward != candidate.reward
+                                        || p.display_text != candidate.display_text
+                                }
+                            };
+                            if changed {
+                                self.quest_cache.insert(q.quest_id, candidate.clone());
+                                dirty.push(candidate);
+                            }
+                        }
+                        if !dirty.is_empty() {
+                            self.db.upsert_quests(&dirty);
+                        }
+                        if let Some(name) = newly_ready.first() {
+                            self.notify(
+                                EventKind::Success,
+                                format!("Quest ready to turn in: {name}"),
+                            );
                         }
                     }
 
@@ -938,6 +1034,7 @@ mod branch_tests {
             location_name: format!("Tile {id}"),
             x,
             y,
+            z: 0,
             region: format!("Reg {id}"),
             kingdom: String::new(),
             world: world.into(),

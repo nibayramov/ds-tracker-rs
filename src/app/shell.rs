@@ -45,6 +45,32 @@ impl TrackerApp {
                 .snapshot
                 .as_ref()
                 .map(|s| (s.skills.len() + s.spells.len()).to_string()),
+            ActiveTab::Quests => {
+                if let Some(s) = self.snapshot.as_ref() {
+                    let ready = s
+                        .quests
+                        .iter()
+                        .filter(|q| q.status == crate::reader::QuestStatus::ReadyToTurnIn)
+                        .count();
+                    let active = s
+                        .quests
+                        .iter()
+                        .filter(|q| q.status == crate::reader::QuestStatus::InProgress)
+                        .count();
+                    if ready > 0 {
+                        Some(format!("{ready}!"))
+                    } else if active > 0 {
+                        Some(active.to_string())
+                    } else if !s.quests.is_empty() {
+                        Some(s.quests.len().to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    let n = self.quest_cache.len();
+                    (n > 0).then(|| n.to_string())
+                }
+            }
             ActiveTab::Prices => {
                 let n = self.price_db.unique_item_count();
                 (n > 0).then(|| n.to_string())

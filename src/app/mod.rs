@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Margin};
 
 use crate::bestiary::{BestiaryDb, BestiarySyncMsg};
-use crate::db::{CachedGuild, TrackerDb};
+use crate::db::{CachedGuild, CachedQuest, TrackerDb};
 use crate::prices::PriceDb;
 use crate::reader::{
     BagItem, DarkSwordsReader, GameSnapshot, InventoryItem, MoveDirection, ShopSnapshot,
@@ -93,6 +93,7 @@ pub struct TrackerApp {
     world_search: String,
     world_selected_mob: Option<String>,
     world_selected_territory: Option<String>,
+    world_territory_z: HashMap<String, i32>,
     world_selected_drop: Option<(i32, String)>,
     world_hovered_territory_mob: Option<String>,
     world_compact_detail: bool,
@@ -127,6 +128,9 @@ pub struct TrackerApp {
     skill_group_by_category: bool,
     stats_ui: tabs::stats::StatsUiState,
     guild_catalog: HashMap<i32, CachedGuild>,
+    quest_cache: HashMap<i32, CachedQuest>,
+    region_id_map: HashMap<i32, tabs::quests::RegionEntry>,
+    quests_ui: tabs::quests::QuestsUiState,
     overview_ui: tabs::overview::OverviewUiState,
     session: session::SessionTracker,
 
@@ -160,6 +164,7 @@ impl TrackerApp {
         let world_db = WorldDb::load(db.clone());
         let bestiary_db = BestiaryDb::load(db.clone());
         let guild_catalog = db.load_guild_catalog();
+        let quest_cache = db.load_quests();
         let item_icons = item_icons::ItemIconCache::new(db.clone());
         let mob_avatars = mob_avatars::MobAvatarCache::new(db.clone());
         let mut app = Self {
@@ -226,6 +231,7 @@ impl TrackerApp {
             world_search: String::new(),
             world_selected_mob: None,
             world_selected_territory: None,
+            world_territory_z: HashMap::new(),
             world_selected_drop: None,
             world_hovered_territory_mob: None,
             world_compact_detail: false,
@@ -268,6 +274,9 @@ impl TrackerApp {
             skill_group_by_category: false,
             stats_ui: tabs::stats::StatsUiState::default(),
             guild_catalog,
+            quest_cache,
+            region_id_map: HashMap::new(),
+            quests_ui: tabs::quests::QuestsUiState::default(),
             overview_ui: tabs::overview::OverviewUiState::default(),
             session: session::SessionTracker::new(),
             event: None,
@@ -298,8 +307,10 @@ impl TrackerApp {
             Key::Num4,
             Key::Num5,
             Key::Num6,
+            Key::Num7,
         ];
         let mut move_dirs: Vec<MoveDirection> = Vec::new();
+        let mut send_enter = false;
         let wants_kb = ctx.wants_keyboard_input();
         ctx.input(|i| {
             if i.modifiers.command {
@@ -324,12 +335,18 @@ impl TrackerApp {
                         move_dirs.push(dir);
                     }
                 }
+                if i.key_pressed(Key::Enter) {
+                    send_enter = true;
+                }
             }
         });
-        if !move_dirs.is_empty() {
+        if !move_dirs.is_empty() || send_enter {
             if let Some(reader) = &self.reader {
                 for dir in move_dirs {
                     reader.signal_move(dir);
+                }
+                if send_enter {
+                    reader.signal_enter();
                 }
             }
         }
@@ -356,10 +373,37 @@ impl TrackerApp {
                 UiAction::OpenTab(tab) => {
                     self.active_tab = tab;
                 }
+                UiAction::OpenTerritory(region) => {
+                    self.active_tab = ActiveTab::World;
+                    self.world_subtab = WorldSubTab::Locations;
+                    self.world_selected_territory = Some(region);
+                    self.world_search.clear();
+                    self.world_compact_detail = ctx.screen_rect().width() < WIDE_BREAKPOINT;
+                }
                 UiAction::FetchGuildDesc(_gid, htreeitem) => {
                     if let Some(reader) = &self.reader {
                         reader.select_guild_tree_item(htreeitem);
                     }
+                }
+                UiAction::OpenQuestInGame(quest_id) => {
+                    if let Some(reader) = &self.reader {
+                        match reader.open_quest_in_game(quest_id) {
+                            Ok(()) => self.notify(
+                                EventKind::Info,
+                                format!("Opened quest #{quest_id} in-game to load details"),
+                            ),
+                            Err(e) => self.notify(EventKind::Warn, e),
+                        }
+                    } else {
+                        self.notify(EventKind::Warn, "Connect to DarkSwords.exe to load quest details");
+                    }
+                }
+                UiAction::OpenMob(mob_name) => {
+                    self.active_tab = ActiveTab::World;
+                    self.world_subtab = WorldSubTab::Mobs;
+                    self.world_selected_mob = Some(mob_name);
+                    self.world_search.clear();
+                    self.world_compact_detail = ctx.screen_rect().width() < WIDE_BREAKPOINT;
                 }
             }
         }
@@ -413,6 +457,7 @@ impl eframe::App for TrackerApp {
                     }
                     (Some(s), ActiveTab::Gear) => self.render_gear_tab(ui, s),
                     (Some(s), ActiveTab::Skills) => self.render_skills_tab(ui, s),
+                    (_, ActiveTab::Quests) => self.render_quests_tab(ui, snap.as_ref(), wide),
                     (_, ActiveTab::Prices) => self.render_prices_tab(ui),
                     (_, ActiveTab::World) => self.render_world_tab(ui, snap.as_ref()),
                     _ => {}

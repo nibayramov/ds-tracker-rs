@@ -3,8 +3,8 @@
 
 use crate::reader::{
     ActiveAffect, BagItem, FullStatEntry, GameSnapshot, GearItem, GearStats, GuildInfo, GuildKind,
-    GuildTreeNode, InventoryItem, LocationInfo, ShopItem, ShopSnapshot, SkillInfo, StatRow,
-    StatsInfo, TargetInfo, VitalsInfo,
+    GuildTreeNode, InventoryItem, LocationInfo, QuestInfo, QuestStatus, QuestType, ShopItem,
+    ShopSnapshot, SkillInfo, StatRow, StatsInfo, TargetInfo, VitalsInfo,
 };
 use crate::web_market::WebListing;
 
@@ -105,6 +105,7 @@ pub fn install(app: &mut TrackerApp) {
             location_name: "Whispering Glade".into(),
             x: 41,
             y: 17,
+            z: 0,
             region_id: 12,
             region: "Elderwood Forest".into(),
             kingdom: "Sylvaran".into(),
@@ -285,6 +286,56 @@ pub fn install(app: &mut TrackerApp) {
             gear(9, "Off Hand", "Duskblade", "", 34, (97, 150), g(|s| { s.base_min_dam = 3; s.base_max_dam = 5; s.chth = 2; })),
             gear(10, "Left Ring", "Ring of Cunning", "", 25, (0, 0), g(|s| { s.dex = 2; s.int_stat = 1; })),
         ],
+        quests: vec![
+            QuestInfo {
+                quest_id: 780350196,
+                is_active: true,
+                details_loaded: true,
+                quest_type: QuestType::Kill,
+                name: "!Mission: Heras Crab".into(),
+                description: "Hunter Sean will gladly give you an order to shoot Heras Crab [365] in the region Ocean Shore.".into(),
+                display_text: "!Mission: Heras Crab".into(),
+                current_count: 12,
+                required_count: 12,
+                target_name: "Heras Crab".into(),
+                reward: "24192 experience".into(),
+                status: QuestStatus::ReadyToTurnIn,
+                tracked: false,
+                target_loc_or_region: 525,
+            },
+            QuestInfo {
+                quest_id: 1487746928,
+                is_active: true,
+                details_loaded: true,
+                quest_type: QuestType::DropHunt,
+                name: "!Mission: Forest Wolf".into(),
+                description: "Hunt Forest Wolf in Whispering Woods and bring back 6 pelts.".into(),
+                display_text: "!Mission: Forest Wolf\nCollected 3 of 6".into(),
+                current_count: 3,
+                required_count: 6,
+                target_name: "Forest Wolf".into(),
+                reward: "18500 experience".into(),
+                status: QuestStatus::InProgress,
+                tracked: true,
+                target_loc_or_region: 501,
+            },
+            QuestInfo {
+                quest_id: 356,
+                is_active: true,
+                details_loaded: true,
+                quest_type: QuestType::Collect,
+                name: "Spirit of Five Spheres (Black)".into(),
+                description: "*[Morter looks at you]*\nYou want to get the Spirit of the Five Realms? Collect five spheres from each kingdom in the Sealed Bottle.".into(),
+                display_text: "Spirit of Five Spheres (Black)\nCollected 0 of 1".into(),
+                current_count: 0,
+                required_count: 1,
+                target_name: "Sealed Bottle".into(),
+                reward: "1 Sphere Spirit Bottle".into(),
+                status: QuestStatus::InProgress,
+                tracked: true,
+                target_loc_or_region: 0,
+            },
+        ],
         target_hwnd: 0,
         targets: vec![
             TargetInfo { index: 1, entity_id: -101, is_mob: true, level: 36, label: "Forest Wolf".into(), click_x: 0, click_y: 0 },
@@ -297,6 +348,22 @@ pub fn install(app: &mut TrackerApp) {
     };
 
     app.snapshot = Some(snap);
+    app.region_id_map.insert(
+        501,
+        super::tabs::quests::RegionEntry {
+            region: "Whispering Woods".into(),
+            kingdom: "Midgard".into(),
+            entry_loc_id: 1420,
+        },
+    );
+    app.region_id_map.insert(
+        525,
+        super::tabs::quests::RegionEntry {
+            region: "Ocean Shore".into(),
+            kingdom: "Mythical World".into(),
+            entry_loc_id: 23681,
+        },
+    );
     app.status = "Demo mode (sample data)".into();
     app.bag_items = vec![
         BagItem { item_id: 501, name: "Wolf Pelt".into(), count: 14 },

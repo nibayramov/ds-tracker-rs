@@ -27,6 +27,7 @@ pub struct LocationInfo {
     pub location_name: String,
     pub x: i32,
     pub y: i32,
+    pub z: i32,
     pub region_id: i32,
     pub region: String,
     pub kingdom: String,
@@ -457,6 +458,105 @@ pub struct VitalsInfo {
     pub exp_max: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum QuestType {
+    #[default]
+    Unknown,
+    Kill,     // 1
+    Collect,  // 2
+    DropHunt, // 3
+    Talk,     // 4
+}
+
+impl QuestType {
+    pub fn from_raw(v: i32) -> Self {
+        match v {
+            1 => Self::Kill,
+            2 => Self::Collect,
+            3 => Self::DropHunt,
+            4 => Self::Talk,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn to_raw(self) -> i32 {
+        match self {
+            Self::Kill => 1,
+            Self::Collect => 2,
+            Self::DropHunt => 3,
+            Self::Talk => 4,
+            Self::Unknown => 0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Kill => "Kill",
+            Self::Collect => "Collect",
+            Self::DropHunt => "Drop-Hunt",
+            Self::Talk => "Talk / Story",
+            Self::Unknown => "Quest",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum QuestStatus {
+    #[default]
+    Story,         // 0
+    InProgress,    // 1
+    ReadyToTurnIn, // 2
+    Failed,        // 4
+}
+
+impl QuestStatus {
+    pub fn from_raw(v: i32) -> Self {
+        match v {
+            1 => Self::InProgress,
+            2 => Self::ReadyToTurnIn,
+            4 => Self::Failed,
+            _ => Self::Story,
+        }
+    }
+
+    pub fn to_raw(self) -> i32 {
+        match self {
+            Self::Story => 0,
+            Self::InProgress => 1,
+            Self::ReadyToTurnIn => 2,
+            Self::Failed => 4,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InProgress => "In Progress",
+            Self::ReadyToTurnIn => "Ready to Turn In",
+            Self::Failed => "Failed / Expired",
+            Self::Story => "Story",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct QuestInfo {
+    pub quest_id: i32,
+    pub is_active: bool,
+    pub details_loaded: bool,
+    pub quest_type: QuestType,
+    pub name: String,
+    pub description: String,
+    pub display_text: String,
+    pub current_count: i32,
+    pub required_count: i32,
+    pub target_name: String,
+    pub reward: String,
+    pub status: QuestStatus,
+    pub tracked: bool,
+    /// `< 0` = `-location_id`, `> 0` = `region_id`, `0` = none.
+    pub target_loc_or_region: i32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GameSnapshot {
     pub name: String,
@@ -474,6 +574,7 @@ pub struct GameSnapshot {
     pub skills: Vec<SkillInfo>,
     pub spells: Vec<SkillInfo>,
     pub gear: Vec<GearItem>,
+    pub quests: Vec<QuestInfo>,
     pub target_hwnd: u32,
     pub targets: Vec<TargetInfo>,
     pub selected_entity_id: i32,
@@ -832,12 +933,61 @@ impl DarkSwordsReader {
         true
     }
 
-    /// Forward a directional movement key (`ArrowUp/Down/Left/Right`, `PageUp/PageDown`)
-    /// directly to `TMainForm`'s `HWND` (`[TMainForm + 0x180]`) without stealing focus.
+    /// Open a quest in-game by posting `WM_LBUTTONDBLCLK` to `TQuestListForm.dsTextBox1`
+    /// (`+0x2F8`) at the matching `TdsTextItem`'s hit-test rect (`+0x20..+0x2C`), where
+    /// `[item + 0x40]` points to the `TQuest` object (`+0x04 = quest_id`).
+    /// This triggers the game client to fetch full description/target/reward from the server.
+    pub fn open_quest_in_game(&self, quest_id: i32) -> Result<(), String> {
+        let Some(&quest_form) = self.globals.get("TQuestListForm") else {
+            return Err("TQuestListForm not found in DarkSwords.exe".into());
+        };
+        let text_box = self.read_u32(quest_form + 0x2F8);
+        if text_box == 0 {
+            return Err("Quest list control not initialized".into());
+        }
+        let hwnd = self.read_u32(text_box + 0x180) as usize as HWND;
+        let tlist = self.read_u32(text_box + 0x228);
+        if hwnd.is_null() || tlist == 0 {
+            return Err("Quest list window handle unavailable".into());
+        }
+        let flist = self.read_u32(tlist + 4);
+        let fcount = self.read_u32(tlist + 8) as usize;
+        if flist == 0 || fcount == 0 || fcount > 500 {
+            return Err("Quest list is empty in-game".into());
+        }
+        let raw = self.read_mem(flist, fcount * 4);
+        for chunk in raw.chunks_exact(4) {
+            let item_ptr = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if item_ptr < 0x10000 {
+                continue;
+            }
+            let quest_ptr = self.read_u32(item_ptr + 0x40);
+            if quest_ptr < 0x10000 {
+                continue;
+            }
+            if self.read_i32(quest_ptr + 0x04) == quest_id {
+                let left = self.read_i32(item_ptr + 0x20);
+                let top = self.read_i32(item_ptr + 0x24);
+                let right = self.read_i32(item_ptr + 0x28);
+                let bottom = self.read_i32(item_ptr + 0x2C);
+                let cx = if right > left { (left + right) / 2 } else { 80 };
+                let cy = if bottom > top { (top + bottom) / 2 } else { 56 };
+                let lparam = ((cy as u32 & 0xFFFF) << 16 | (cx as u32 & 0xFFFF)) as isize;
+                unsafe {
+                    PostMessageW(hwnd, WM_LBUTTONDBLCLK, 0, lparam);
+                }
+                return Ok(());
+            }
+        }
+        Err("Quest is not currently listed in the in-game quest panel".into())
+    }
+
+    /// Forward a virtual key (`WM_KEYDOWN` + `WM_KEYUP`) directly to `TMainForm`'s `HWND`
+    /// (`[TMainForm + 0x180]`) without stealing focus.
     ///
     /// Intended to be called while the user is physically pressing the key in `ds-tracker-rs`
-    /// so `TMainForm.FormKeyDown`'s key-state check succeeds and dispatches `MoveForward`/etc.
-    pub fn signal_move(&self, dir: MoveDirection) -> bool {
+    /// so `TMainForm.FormKeyDown`'s key-state check succeeds.
+    fn signal_main_key(&self, vk: usize, scan: isize, extended: bool) -> bool {
         let Some(&main_form) = self.globals.get("TMainForm") else {
             return false;
         };
@@ -845,6 +995,19 @@ impl DarkSwordsReader {
         if main_hwnd.is_null() {
             return false;
         }
+        let ext: isize = if extended { 1 << 24 } else { 0 };
+        let lparam_down: isize = 1 | (scan << 16) | ext;
+        let lparam_up: isize = 1 | (scan << 16) | ext | (1 << 30) | (1 << 31);
+        unsafe {
+            PostMessageW(main_hwnd, WM_KEYDOWN, vk, lparam_down);
+            PostMessageW(main_hwnd, WM_KEYUP, vk, lparam_up);
+        }
+        true
+    }
+
+    /// Forward a directional movement key (`ArrowUp/Down/Left/Right`, `PageUp/PageDown`)
+    /// directly to `TMainForm`'s `HWND` without stealing focus.
+    pub fn signal_move(&self, dir: MoveDirection) -> bool {
         let (vk, scan): (usize, isize) = match dir {
             MoveDirection::Forward => (0x26, 0x48), // VK_UP
             MoveDirection::Back => (0x28, 0x50),    // VK_DOWN
@@ -853,14 +1016,13 @@ impl DarkSwordsReader {
             MoveDirection::Up => (0x21, 0x49),      // VK_PRIOR (PageUp)
             MoveDirection::Down => (0x22, 0x51),    // VK_NEXT  (PageDown)
         };
-        let ext: isize = 1 << 24;
-        let lparam_down: isize = 1 | (scan << 16) | ext;
-        let lparam_up: isize = 1 | (scan << 16) | ext | (1 << 30) | (1 << 31);
-        unsafe {
-            PostMessageW(main_hwnd, WM_KEYDOWN, vk, lparam_down);
-            PostMessageW(main_hwnd, WM_KEYUP, vk, lparam_up);
-        }
-        true
+        self.signal_main_key(vk, scan, true)
+    }
+
+    /// Forward `Enter` (`VK_RETURN`) to `TMainForm`'s `HWND` to trigger `EnterAction`
+    /// (open shops, portals, NPC dialogs, etc.) without stealing focus.
+    pub fn signal_enter(&self) -> bool {
+        self.signal_main_key(0x0D, 0x1C, false)
     }
 
     /// Read the hit-test center of a `TdsPlayerItem` using `[item + 0x1C..+0x2C]` (`TRect` checked
@@ -1215,6 +1377,7 @@ impl DarkSwordsReader {
             "TShopForm",
             "TItemList",
             "TStatsForm",
+            "TQuestListForm",
         ];
         let mut addr: usize = 0x0040_0000;
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
@@ -1280,6 +1443,92 @@ impl DarkSwordsReader {
                     out.push(SkillInfo { name, level });
                 }
             }
+        }
+        out
+    }
+
+    /// Read all active/journal quests from `[TQuestListForm + 0x358]` (`TQuestList`),
+    /// where each element is a `TQuest` (`InstanceSize = 0x5C`).
+    fn read_quests(&self) -> Vec<QuestInfo> {
+        let mut out = Vec::new();
+        let Some(&quest_form) = self.globals.get("TQuestListForm") else {
+            return out;
+        };
+        let qlist = self.read_u32(quest_form + 0x358);
+        if qlist == 0 {
+            return out;
+        }
+        let flist = self.read_u32(qlist + 4);
+        let fcount = self.read_u32(qlist + 8) as usize;
+        if flist == 0 || fcount == 0 || fcount > 500 {
+            return out;
+        }
+        let raw_ptrs = self.read_mem(flist, fcount * 4);
+        for chunk in raw_ptrs.chunks_exact(4) {
+            let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if p < 0x10000 {
+                continue;
+            }
+            let buf = self.read_mem(p, 0x5C);
+            if buf.len() < 0x5C {
+                continue;
+            }
+            let quest_id = i32::from_le_bytes([buf[0x04], buf[0x05], buf[0x06], buf[0x07]]);
+            if quest_id == 0 {
+                continue;
+            }
+            let is_active = buf[0x0C] != 0;
+            let details_loaded = buf[0x0D] != 0;
+            let quest_type = QuestType::from_raw(i32::from_le_bytes([
+                buf[0x10], buf[0x11], buf[0x12], buf[0x13],
+            ]));
+            let name_ptr = u32::from_le_bytes([buf[0x14], buf[0x15], buf[0x16], buf[0x17]]);
+            let desc_ptr = u32::from_le_bytes([buf[0x18], buf[0x19], buf[0x1A], buf[0x1B]]);
+            let disp_ptr = u32::from_le_bytes([buf[0x20], buf[0x21], buf[0x22], buf[0x23]]);
+            let current_count = i32::from_le_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]);
+            let required_count = i32::from_le_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]);
+            let target_ptr = u32::from_le_bytes([buf[0x2C], buf[0x2D], buf[0x2E], buf[0x2F]]);
+            let reward_ptr = u32::from_le_bytes([buf[0x34], buf[0x35], buf[0x36], buf[0x37]]);
+            let status = QuestStatus::from_raw(i32::from_le_bytes([
+                buf[0x44], buf[0x45], buf[0x46], buf[0x47],
+            ]));
+            let tracked = i32::from_le_bytes([buf[0x4C], buf[0x4D], buf[0x4E], buf[0x4F]]) != 0;
+            let target_loc_or_region =
+                i32::from_le_bytes([buf[0x58], buf[0x59], buf[0x5A], buf[0x5B]]);
+
+            let name = self.read_wstr(name_ptr).unwrap_or_default().trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let description = self.read_wstr(desc_ptr).unwrap_or_default().trim().to_string();
+            let display_text = self.read_wstr(disp_ptr).unwrap_or_default().trim().to_string();
+            let target_name = self
+                .read_wstr(target_ptr)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let reward = self
+                .read_wstr(reward_ptr)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+
+            out.push(QuestInfo {
+                quest_id,
+                is_active,
+                details_loaded,
+                quest_type,
+                name,
+                description,
+                display_text,
+                current_count,
+                required_count,
+                target_name,
+                reward,
+                status,
+                tracked,
+                target_loc_or_region,
+            });
         }
         out
     }
@@ -1722,6 +1971,7 @@ impl DarkSwordsReader {
             let ds_reg = u32::from_le_bytes([buf[0x1C], buf[0x1D], buf[0x1E], buf[0x1F]]);
             let x = i32::from_le_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]);
             let y = i32::from_le_bytes([buf[0x28], buf[0x29], buf[0x2A], buf[0x2B]]);
+            let z = i32::from_le_bytes([buf[0x2C], buf[0x2D], buf[0x2E], buf[0x2F]]);
             let marker = i32::from_le_bytes([buf[0x78], buf[0x79], buf[0x7A], buf[0x7B]]);
 
             let location_name = self.read_wstr(name_ptr).unwrap_or_default();
@@ -1754,6 +2004,7 @@ impl DarkSwordsReader {
                 location_name,
                 x,
                 y,
+                z,
                 region_id,
                 region,
                 kingdom,
@@ -2193,6 +2444,7 @@ impl DarkSwordsReader {
                         self.read_wstr(self.read_u32(ds_loc + 0x10)).unwrap_or_default();
                     location.x = self.read_i32(ds_loc + 0x24);
                     location.y = self.read_i32(ds_loc + 0x28);
+                    location.z = self.read_i32(ds_loc + 0x2C);
                     location.marker = self.read_i32(ds_loc + 0x78);
                 }
                 if ds_reg != 0 {
@@ -2421,6 +2673,7 @@ impl DarkSwordsReader {
 
         let affects = self.read_affects(main_form);
         let vitals = self.read_vitals(main_form, hp_total, mp_total);
+        let quests = self.read_quests();
 
         Some(GameSnapshot {
             name,
@@ -2449,6 +2702,7 @@ impl DarkSwordsReader {
             skills,
             spells,
             gear,
+            quests,
             target_hwnd,
             targets,
             selected_entity_id,

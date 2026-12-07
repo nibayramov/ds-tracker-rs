@@ -12,16 +12,18 @@ pub enum ActiveTab {
     Stats,
     Gear,
     Skills,
+    Quests,
     Prices,
     World,
 }
 
 impl ActiveTab {
-    pub const ALL: [ActiveTab; 6] = [
+    pub const ALL: [ActiveTab; 7] = [
         ActiveTab::Overview,
         ActiveTab::Stats,
         ActiveTab::Gear,
         ActiveTab::Skills,
+        ActiveTab::Quests,
         ActiveTab::Prices,
         ActiveTab::World,
     ];
@@ -32,6 +34,7 @@ impl ActiveTab {
             ActiveTab::Stats => icons::CHART_BAR,
             ActiveTab::Gear => icons::BACKPACK,
             ActiveTab::Skills => icons::SPARKLE,
+            ActiveTab::Quests => icons::SCROLL,
             ActiveTab::Prices => icons::COINS,
             ActiveTab::World => icons::MAP_TRIFOLD,
         }
@@ -43,6 +46,7 @@ impl ActiveTab {
             ActiveTab::Stats => "Stats",
             ActiveTab::Gear => "Inventory",
             ActiveTab::Skills => "Skills",
+            ActiveTab::Quests => "Quests",
             ActiveTab::Prices => "Market",
             ActiveTab::World => "World",
         }
@@ -55,6 +59,48 @@ impl ActiveTab {
             ActiveTab::Overview | ActiveTab::Stats | ActiveTab::Gear | ActiveTab::Skills
         )
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuestFilter {
+    #[default]
+    All,
+    Active,
+    Ready,
+    Nearby,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuestTypeFilter {
+    #[default]
+    All,
+    Missions,
+    Story,
+    Kill,
+    Collect,
+    DropHunt,
+    Talk,
+    Tracked,
+    Pinned,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuestSort {
+    #[default]
+    Status,
+    Progress,
+    Region,
+    Name,
+    Reward,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuestGroupMode {
+    #[default]
+    ByRegion,
+    ByStatus,
+    Flat,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,8 +267,14 @@ pub enum UiAction {
     ClickTarget(usize),
     /// Switch to another top-level tab.
     OpenTab(ActiveTab),
+    /// Open a territory directly in World Codex -> Territories.
+    OpenTerritory(String),
     /// Silently select a guild node in TGuildTreeForm to fetch its 15-level descriptions.
     FetchGuildDesc(i32, u32),
+    /// Open a quest in-game via TQuestListForm.dsTextBox1 double-click to fetch full details.
+    OpenQuestInGame(i32),
+    /// Open a mob directly in World Codex -> Mobs.
+    OpenMob(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
