@@ -502,11 +502,15 @@ pub(super) fn effective_weights(archetype: BuildArchetype, prefs: &GearRecPrefs)
             if archetype == BuildArchetype::DexMelee {
                 // PvE glass-cannon Dual-Dagger tuning: flat Damage beats DEX 1-for-1 (~1.45x),
                 // Strength contributes meaningfully to physical DPS (~0.63x of Damage), and
-                // Armor Class / Absorption are low-value defensive filler.
+                // defensive stats (CON, Soaking, AC, Absorption) / CHTH filler do not drown out
+                // primary offensive upgrades (e.g. +40 DEX vs +30 DEX / +30 CON / +4% Soaking).
                 w.base_avg_dam = 5.20;
                 w.bonus_dam = 4.50;
                 w.dex = 3.10;
                 w.str_stat = 2.85;
+                w.con = 0.65;
+                w.soaking = 2.50;
+                w.chth = 0.13;
                 w.ac = 0.01;
                 w.abs = 0.015;
             }
@@ -1594,5 +1598,72 @@ mod tests {
         // Fenix Axe & Fenix Wings (WeaponKind::Other) both blocked by weapon lock
         assert!(matches!(v2.status, UpgradeStatus::Incompatible { .. }));
         assert!(matches!(v3.status, UpgradeStatus::Incompatible { .. }));
+    }
+
+    #[test]
+    fn pve_dex_agility_075_320_necklace_is_future_upgrade_over_04_300() {
+        let eq_neck = GearItem {
+            slot_order: 1,
+            slot: "Neck".into(),
+            item_type: 2,
+            base_name: "Necklace of Agility 0.4 [300]".into(),
+            enchants: "of Might +27 of Soaking +14".into(),
+            item_level: 300,
+            stats: GearStats {
+                con: 30,
+                dex: 30,
+                soaking: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut canonical: [Option<&GearItem>; 12] = [None; 12];
+        canonical[1] = Some(&eq_neck);
+
+        let inv_items = vec![InventoryItem {
+            item_type: 2,
+            base_name: "Necklace of Agility 0.75 [320]".into(),
+            enchants: "of Sorcery +27 of Flames +44".into(),
+            item_level: 320,
+            stats: GearStats {
+                dex: 40,
+                mp: 334,
+                fire_res: 487,
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+
+        let mut ctx = BuildContext {
+            archetype: BuildArchetype::DexMelee,
+            reason: "DEX • Dual Daggers".into(),
+            preferred_weapons: [false; 6],
+            offhand_style: OffhandStyle::DualWield,
+        };
+        ctx.preferred_weapons[WeaponKind::Dagger as usize] = true;
+
+        let prefs = GearRecPrefs::default();
+        let out = evaluate_inventory_batch(
+            &inv_items,
+            &canonical,
+            317,
+            BuildArchetype::DexMelee,
+            &ctx,
+            &prefs,
+        );
+
+        let v = out[0].as_ref().expect("necklace should be evaluated");
+        assert_eq!(v.target_slot_name, "Neck");
+        assert_eq!(
+            v.status,
+            UpgradeStatus::FutureUpgrade { req_level: 320 },
+            "Expected Necklace of Agility 0.75 [320] (score {:.2}) to be FutureUpgrade over 0.4 [300] (score {:.2}, delta {:+.2}, {:+.1}%)",
+            v.cand_score,
+            v.eq_score,
+            v.score_delta,
+            v.pct_delta
+        );
+        assert!(v.score_delta > 0.0);
+        assert!(v.pct_delta >= prefs.min_upgrade_pct as f32);
     }
 }

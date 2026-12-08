@@ -371,6 +371,17 @@ impl TrackerApp {
 
                     let mut busy_fighting = false;
                     if self.auto_num0 && !snap.dblclick_attack_blocked {
+                        // Hydrate missing quest target_name from SQLite quest_cache before matching,
+                        // so non-"!Mission:" kill/drop-hunt quests match auto-attack identically to the UI.
+                        for q in &mut snap.quests {
+                            if q.target_name.is_empty() {
+                                if let Some(p) = self.quest_cache.get(&q.quest_id) {
+                                    if !p.target_name.is_empty() {
+                                        q.target_name = p.target_name.clone();
+                                    }
+                                }
+                            }
+                        }
                         let territory = current_territory_name(&snap.location);
                         let attack_mob_idx = find_auto_attack_mob_idx(
                             &snap.targets,
