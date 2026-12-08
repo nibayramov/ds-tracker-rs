@@ -1301,12 +1301,7 @@ fn render_targets_card(
                                     }
                                     _ => clean_raw.trim(),
                                 };
-                                let avatar_id = bestiary_db
-                                    .mobs
-                                    .values()
-                                    .find(|m| m.name.eq_ignore_ascii_case(clean_name))
-                                    .map(|m| m.avatar_id)
-                                    .unwrap_or(0);
+                                let avatar_id = bestiary_db.avatar_id_by_name(clean_name);
                                 mob_avatars.get_or_request(clean_name, avatar_id)
                             } else {
                                 None

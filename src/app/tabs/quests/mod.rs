@@ -587,13 +587,7 @@ impl TrackerApp {
 
                     // Mob portrait (local cache) or quest-type icon badge
                     let portrait_tex = q.mob_target.as_deref().and_then(|mob| {
-                        let avatar_id = self
-                            .bestiary_db
-                            .mobs
-                            .values()
-                            .find(|m| m.name.eq_ignore_ascii_case(mob))
-                            .map(|m| m.avatar_id)
-                            .unwrap_or(0);
+                        let avatar_id = self.bestiary_db.avatar_id_by_name(mob);
                         self.mob_avatars.get_or_request(mob, avatar_id)
                     });
 
@@ -748,13 +742,7 @@ impl TrackerApp {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         let portrait_tex = q.mob_target.as_deref().and_then(|mob| {
-                            let avatar_id = self
-                                .bestiary_db
-                                .mobs
-                                .values()
-                                .find(|m| m.name.eq_ignore_ascii_case(mob))
-                                .map(|m| m.avatar_id)
-                                .unwrap_or(0);
+                            let avatar_id = self.bestiary_db.avatar_id_by_name(mob);
                             self.mob_avatars.get_or_request(mob, avatar_id)
                         });
                         if let Some(tex) = portrait_tex {

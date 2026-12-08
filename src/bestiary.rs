@@ -85,6 +85,7 @@ pub struct BestiaryDb {
     db: TrackerDb,
     pub mobs: HashMap<String, BestiaryMob>, // key: mob_variant_key
     pub generation: u64,
+    name_index: std::cell::RefCell<(u64, HashMap<String, i32>)>,
 }
 
 #[cfg(test)]
@@ -115,6 +116,7 @@ impl BestiaryDb {
             db,
             mobs: HashMap::new(),
             generation: 1,
+            name_index: std::cell::RefCell::new((0, HashMap::new())),
         };
         bestiary.load_from_db();
         bestiary
@@ -122,6 +124,24 @@ impl BestiaryDb {
 
     pub fn is_empty(&self) -> bool {
         self.mobs.is_empty()
+    }
+
+    /// Avatar id for a mob name (case-insensitive), 0 if unknown. O(1) via a per-generation index.
+    pub fn avatar_id_by_name(&self, name: &str) -> i32 {
+        let mut idx = self.name_index.borrow_mut();
+        if idx.0 != self.generation {
+            idx.0 = self.generation;
+            idx.1.clear();
+            for m in self.mobs.values() {
+                idx.1
+                    .entry(m.name.to_ascii_lowercase())
+                    .or_insert(m.avatar_id);
+            }
+        }
+        idx.1
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn clear(&mut self) {
