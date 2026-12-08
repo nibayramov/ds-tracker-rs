@@ -782,25 +782,29 @@ fn render_tree_node(
     if row_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let tree_descs = resolve_descs(node, catalog);
-    let tree_tip = if !tree_descs.is_empty() {
-        let totals = parse_guild_bonuses(tree_descs);
-        if totals.is_empty() {
-            format!("{} (Lv. {}/15)", node.name, node.level)
+    row_resp.on_hover_ui(|ui| {
+        let tree_descs = resolve_descs(node, catalog);
+        let tree_tip = if !tree_descs.is_empty() {
+            let totals = parse_guild_bonuses(tree_descs);
+            if totals.is_empty() {
+                format!("{} (Lv. {}/15)", node.name, node.level)
+            } else {
+                let summary = totals
+                    .iter()
+                    .map(|(n, v)| format!("+{v} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{} (Lv. {}/15)
+Total (15 lv): {}", node.name, node.level, summary)
+            }
+        } else if node.htreeitem != 0 {
+            format!("{} (Lv. {}/15)
+Click to load 15-level bonuses from game", node.name, node.level)
         } else {
-            let summary = totals
-                .iter()
-                .map(|(n, v)| format!("+{v} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{} (Lv. {}/15)\nTotal (15 lv): {}", node.name, node.level, summary)
-        }
-    } else if node.htreeitem != 0 {
-        format!("{} (Lv. {}/15)\nClick to load 15-level bonuses from game", node.name, node.level)
-    } else {
-        format!("{} (Lv. {}/15)", node.name, node.level)
-    };
-    row_resp.on_hover_text(tree_tip);
+            format!("{} (Lv. {}/15)", node.name, node.level)
+        };
+        ui.label(tree_tip);
+    });
 
     if has_children && is_expanded {
         for child in children {
@@ -1095,12 +1099,14 @@ fn render_guild_detail(
                             .response;
 
                         if !parsed.is_empty() {
-                            let tip = parsed
-                                .iter()
-                                .map(|(name, val)| format!("+{val} {name}: {}", bonus_tooltip(name)))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            row_resp.on_hover_text(format!("Level {lv}\n{tip}"));
+                            row_resp.on_hover_ui(|ui| {
+                                let tip = parsed
+                                    .iter()
+                                    .map(|(name, val)| format!("+{val} {name}: {}", bonus_tooltip(name)))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                ui.label(format!("Level {lv}\n{tip}"));
+                            });
                         }
                     }
                 });
