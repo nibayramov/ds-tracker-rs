@@ -714,6 +714,7 @@ pub struct DarkSwordsReader {
     missing_attempts: RefCell<HashMap<(i32, i32), std::time::Instant>>,
     stats_cache: RefCell<Option<(std::time::Instant, Vec<FullStatEntry>)>>,
     slow_gen_counter: Cell<u64>,
+    quest_cache: RefCell<HashMap<u32, (std::time::Instant, [u8; 0x5C], QuestInfo)>>,
 }
 
 #[derive(Clone, Default)]
@@ -768,6 +769,7 @@ impl DarkSwordsReader {
             missing_attempts: RefCell::new(HashMap::new()),
             stats_cache: RefCell::new(None),
             slow_gen_counter: Cell::new(0),
+            quest_cache: RefCell::new(HashMap::new()),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
@@ -1494,14 +1496,25 @@ impl DarkSwordsReader {
             return out;
         }
         let raw_ptrs = self.read_mem(flist, fcount * 4);
+        let mut seen_ptrs: Vec<u32> = Vec::with_capacity(fcount);
         for chunk in raw_ptrs.chunks_exact(4) {
             let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             if p < 0x10000 {
                 continue;
             }
-            let buf = self.read_mem(p, 0x5C);
-            if buf.len() < 0x5C {
+            let Some(buf) = self.read_array::<0x5C>(p) else {
                 continue;
+            };
+            // Unchanged block (string pointers included) and fresh enough: reuse parsed quest.
+            {
+                let cache = self.quest_cache.borrow();
+                if let Some((t, old_buf, q)) = cache.get(&p) {
+                    if *old_buf == buf && t.elapsed() < std::time::Duration::from_secs(2) {
+                        out.push(q.clone());
+                        seen_ptrs.push(p);
+                        continue;
+                    }
+                }
             }
             let quest_id = i32::from_le_bytes([buf[0x04], buf[0x05], buf[0x06], buf[0x07]]);
             if quest_id == 0 {
@@ -1543,7 +1556,7 @@ impl DarkSwordsReader {
                 .trim()
                 .to_string();
 
-            out.push(QuestInfo {
+            let info = QuestInfo {
                 quest_id,
                 is_active,
                 details_loaded,
@@ -1558,7 +1571,16 @@ impl DarkSwordsReader {
                 status,
                 tracked,
                 target_loc_or_region,
-            });
+            };
+            self.quest_cache
+                .borrow_mut()
+                .insert(p, (std::time::Instant::now(), buf, info.clone()));
+            seen_ptrs.push(p);
+            out.push(info);
+        }
+        {
+            let keep: std::collections::HashSet<u32> = seen_ptrs.into_iter().collect();
+            self.quest_cache.borrow_mut().retain(|k, _| keep.contains(k));
         }
         out
     }
