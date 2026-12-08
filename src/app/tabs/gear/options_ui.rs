@@ -348,10 +348,10 @@ fn stat_priority_pill(
         StatPriority::Boost => "Priority Boost (2×)",
     };
     resp.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!(
+        .on_hover_ui(|ui| { ui.label(format!(
             "{}: {state_lbl}\nEffective weight: {eff_weight:.2} pts/unit\nClick name to toggle On/Off • Click star to Boost 2×",
             key.short_label()
-        ));
+        )); });
 
     changed
 }

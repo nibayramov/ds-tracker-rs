@@ -573,10 +573,10 @@ impl TrackerApp {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if src.best_tile_id > 0 {
                                         if loc_chip(ui, src.best_tile_id)
-                                            .on_hover_text(format!(
+                                            .on_hover_ui(|ui| { ui.label(format!(
                                                 "Go to #{} ({})",
                                                 src.best_tile_id, src.best_tile_name
-                                            ))
+                                            )); })
                                             .clicked()
                                         {
                                             travel_clicked = Some((

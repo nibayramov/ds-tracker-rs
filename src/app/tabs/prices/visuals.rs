@@ -241,11 +241,11 @@ pub fn shop_branch_chip(
             let resp = ui
                 .add(more_btn)
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!(
+                .on_hover_ui(|ui| { ui.label(format!(
                     "Show all {} locations for {}",
                     branches.len(),
                     shop_name
-                ));
+                )); });
 
             if resp.clicked() {
                 ui.memory_mut(|m| m.toggle_popup(popup_id));

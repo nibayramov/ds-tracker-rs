@@ -1097,7 +1097,7 @@ fn render_location_card(
                         if ui
                             .add(btn)
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(format!("Go Up -> {full}  (Key: U / PageUp)"))
+                            .on_hover_ui(|ui| { ui.label(format!("Go Up -> {full}  (Key: U / PageUp)")); })
                             .clicked()
                         {
                             local_actions.push(UiAction::MoveTo(loc.exit_up, full));
@@ -1119,7 +1119,7 @@ fn render_location_card(
                         if ui
                             .add(btn)
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(format!("Go Down -> {full}  (Key: D / PageDown)"))
+                            .on_hover_ui(|ui| { ui.label(format!("Go Down -> {full}  (Key: D / PageDown)")); })
                             .clicked()
                         {
                             local_actions.push(UiAction::MoveTo(loc.exit_down, full));
@@ -1379,7 +1379,7 @@ fn render_targets_card(
                 }
                 if interact
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("Click to target [{}] {}", t.index, t.label))
+                    .on_hover_ui(|ui| { ui.label(format!("Click to target [{}] {}", t.index, t.label)); })
                     .clicked()
                 {
                     actions.push(UiAction::ClickTarget(i));
@@ -1500,7 +1500,7 @@ fn render_ground_card(
                 }
                 if interact
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("Click to collect [{}] {}", g.index, g.label))
+                    .on_hover_ui(|ui| { ui.label(format!("Click to collect [{}] {}", g.index, g.label)); })
                     .clicked()
                 {
                     actions.push(UiAction::CollectGround(i));
@@ -1599,7 +1599,7 @@ fn render_session_drops_card(
                 }
                 if interact
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("Click to search \"{}\" on Market", d.item_name))
+                    .on_hover_ui(|ui| { ui.label(format!("Click to search \"{}\" on Market", d.item_name)); })
                     .clicked()
                 {
                     actions.push(UiAction::WebSearch(d.item_name.clone()));

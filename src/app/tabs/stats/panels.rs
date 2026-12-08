@@ -217,12 +217,12 @@ fn render_ehp_headline(ui: &mut Ui, tel: &StatsTelemetry) {
                 .strong()
                 .color(GREEN),
         )
-        .on_hover_text(format!(
+        .on_hover_ui(|ui| { ui.label(format!(
             "Guaranteed (Mitigation + Shield): {}\nWith AC/Tumble Evasion ({:.0}% Est.): {}",
             fmt_f(e.phys_ehp_guaranteed),
             e.evasion_est_pct,
             fmt_f(e.phys_ehp_evasive)
-        ));
+        )); });
         label_trunc(
             ui,
             mono(
@@ -357,7 +357,7 @@ pub fn render_scenario_bar(
 
                 if let Some(mob) = snap.targets.iter().find(|t| t.is_mob && t.level > 0) {
                     if ghost_button(ui, format!("Sync: Lv.{}", mob.level), BLUE)
-                        .on_hover_text(format!("Match room target: {}", mob.label))
+                        .on_hover_ui(|ui| { ui.label(format!("Match room target: {}", mob.label)); })
                         .clicked()
                     {
                         scenario.target_level = mob.level;
@@ -437,10 +437,10 @@ pub fn render_damage_panel(ui: &mut Ui, tel: &StatsTelemetry) {
             ui.horizontal(|ui| {
                 label_nowrap(ui, RichText::new("Physical Swing").strong().color(TEXT));
                 if d.inverted_raw {
-                    pill(ui, "Magic Buff Floor", GREEN).on_hover_text(format!(
+                    pill(ui, "Magic Buff Floor", GREEN).on_hover_ui(|ui| { ui.label(format!(
                         "Raw TStatsForm shows MIN.DAM {} > MAX.DAM {} due to active magic buffs; normalized to {}–{}.",
                         d.raw_min_dam, d.raw_max_dam, fmt_f(d.normal_min), fmt_f(d.normal_max)
-                    ));
+                    )); });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     label_nowrap(
@@ -1128,10 +1128,10 @@ fn paint_source_mix_bar(ui: &mut Ui, r: &StatRow) {
             x += seg_w;
         }
     }
-    resp.on_hover_text(format!(
+    resp.on_hover_ui(|ui| { ui.label(format!(
         "Base {} • Guild {} • EQ {} • Magic {} • Presents {}",
         r.base, r.guild, r.eq, r.magic, r.presents
-    ));
+    )); });
 }
 
 fn metric_row(ui: &mut Ui, label: &str, value: String, color: Color32, tip: &str) {

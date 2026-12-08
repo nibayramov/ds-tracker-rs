@@ -411,10 +411,10 @@ impl TrackerApp {
                         if let Some(hub) = grp.tiles.first() {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if loc_chip(ui, hub.location_id)
-                                    .on_hover_text(format!(
+                                    .on_hover_ui(|ui| { ui.label(format!(
                                         "Travel to most visited tile #{} ({})",
                                         hub.location_id, hub.location_name
-                                    ))
+                                    )); })
                                     .clicked()
                                 {
                                     self.pending.push(UiAction::MoveTo(
@@ -509,12 +509,12 @@ impl TrackerApp {
                                             .corner_radius(CornerRadius::same(5)),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(format!(
+                                    .on_hover_ui(|ui| { ui.label(format!(
                                         "{} (#{})\n{} - Click to travel",
                                         tname,
                                         tid,
                                         mk.label()
-                                    ));
+                                    )); });
                                 if resp.clicked() {
                                     self.pending.push(UiAction::MoveTo(
                                         *tid,
@@ -626,9 +626,9 @@ impl TrackerApp {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if let Some((best_id, best_loc, _)) = m.tiles.first() {
                                             if loc_chip(ui, *best_id)
-                                                .on_hover_text(format!(
+                                                .on_hover_ui(|ui| { ui.label(format!(
                                                     "Go to #{best_id} ({best_loc})"
-                                                ))
+                                                )); })
                                                 .clicked()
                                             {
                                                 travel_clicked = Some((
@@ -683,10 +683,10 @@ impl TrackerApp {
                                     .unwrap_or_default();
                                 if iresp
                                     .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(format!(
+                                    .on_hover_ui(|ui| { ui.label(format!(
                                         "{}\nDropped by: {}{}\nClick to inspect in Loot Table",
                                         d.item_name, d.mob_name, price_line
-                                    ))
+                                    )); })
                                     .clicked()
                                 {
                                     nav.push(WorldNavAction::OpenDrop(

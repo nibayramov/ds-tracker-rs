@@ -543,7 +543,7 @@ impl TrackerApp {
                                 format!("{} Travel", icons::ARROW_RIGHT),
                                 GOLD,
                             )
-                            .on_hover_text(format!("Auto-walk to {lbl}"))
+                            .on_hover_ui(|ui| { ui.label(format!("Auto-walk to {lbl}")); })
                             .clicked()
                             {
                                 self.pending.push(UiAction::MoveTo(loc_id, lbl));
@@ -964,7 +964,7 @@ impl TrackerApp {
                                 &format!("{} Travel to Quest", icons::ARROW_RIGHT),
                                 q.is_live,
                             )
-                            .on_hover_text(format!("Auto-walk to {}", q.travel_label))
+                            .on_hover_ui(|ui| { ui.label(format!("Auto-walk to {}", q.travel_label)); })
                             .clicked()
                             {
                                 self.pending

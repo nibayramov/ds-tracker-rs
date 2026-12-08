@@ -647,7 +647,7 @@ impl TrackerApp {
                             .strong()
                             .color(TEXT_DIM),
                     )
-                    .on_hover_text(format!("Current territory: {territory_label}"));
+                    .on_hover_ui(|ui| { ui.label(format!("Current territory: {territory_label}")); });
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1040,6 +1040,6 @@ fn sidebar_nav_item(
     }
 
     resp.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{label} (Ctrl+{shortcut_num})"))
+        .on_hover_ui(|ui| { ui.label(format!("{label} (Ctrl+{shortcut_num})")); })
         .clicked()
 }

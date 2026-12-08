@@ -748,10 +748,10 @@ impl TrackerApp {
                         for s in mob.sights.iter().take(10) {
                             ui.horizontal(|ui| {
                                 if loc_chip(ui, s.location_id)
-                                    .on_hover_text(format!(
+                                    .on_hover_ui(|ui| { ui.label(format!(
                                         "Travel to #{} ({})",
                                         s.location_id, s.location_name
-                                    ))
+                                    )); })
                                     .clicked()
                                 {
                                     self.pending.push(UiAction::MoveTo(

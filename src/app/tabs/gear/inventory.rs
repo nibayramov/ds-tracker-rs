@@ -622,10 +622,10 @@ impl TrackerApp {
                                 .sense(Sense::click()),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!(
+                            .on_hover_ui(|ui| { ui.label(format!(
                                 "Best Buy Order: {} each — click to search market",
                                 gold(entry.unit_price)
-                            ));
+                            )); });
                         if resp.clicked() {
                             self.pending.push(UiAction::WebSearch(entry.name.clone()));
                         }

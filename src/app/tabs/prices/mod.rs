@@ -213,10 +213,10 @@ impl TrackerApp {
                                     self.notify(EventKind::Warn, "Cleared local price ledger");
                                 }
                             } else if ghost_button(ui, format!("{} Clear", icons::TRASH), RED)
-                                .on_hover_text(format!(
+                                .on_hover_ui(|ui| { ui.label(format!(
                                     "Clear all locally recorded prices\nFile: {}",
                                     self.price_db.path_display()
-                                ))
+                                )); })
                                 .clicked()
                             {
                                 self.confirm_clear_db = true;

@@ -164,7 +164,7 @@ impl TrackerApp {
                                 .corner_radius(CornerRadius::same(5)),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!("{} gear scoring weights", focus.label()))
+                        .on_hover_ui(|ui| { ui.label(format!("{} gear scoring weights", focus.label())); })
                         .clicked()
                     {
                         if self.gear_prefs.content_focus != focus {

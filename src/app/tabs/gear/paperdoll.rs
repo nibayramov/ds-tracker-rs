@@ -456,10 +456,10 @@ fn render_empty_paperdoll_slot(
 
     let clicked = resp.clicked();
     resp.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!(
+        .on_hover_ui(|ui| { ui.label(format!(
             "{} (Empty)\nClick to filter inventory for {}",
             def.name, def.name
-        ));
+        )); });
     clicked
 }
 
@@ -583,7 +583,7 @@ fn render_character_core(
                 );
             })
             .response;
-        resp.on_hover_text(format!("Max HP: {}", snap.stats.hp_total));
+        resp.on_hover_ui(|ui| { ui.label(format!("Max HP: {}", snap.stats.hp_total)); });
     } else {
         core_stat(&mut child, "HP", "—", TEXT_FAINT);
     }
@@ -798,7 +798,7 @@ fn core_range_stat(
                 label_nowrap(ui, mono(txt, color).size(11.0).strong());
             })
             .response;
-        resp.on_hover_text(format!("{label}: {min_v}–{max_v}"));
+        resp.on_hover_ui(|ui| { ui.label(format!("{label}: {min_v}–{max_v}")); });
     } else {
         core_stat(ui, caption, "—", TEXT_FAINT);
     }
