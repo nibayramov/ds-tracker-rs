@@ -36,11 +36,6 @@ fn gear(
         item_id: 1000 + order as i32,
         unique_id: 0,
         item_type: 0,
-        full_name: if ench.is_empty() {
-            name.into()
-        } else {
-            format!("{name} {ench}")
-        },
         base_name: name.into(),
         enchants: ench.into(),
         is_artifact: !ench.is_empty(),
@@ -272,8 +267,6 @@ pub fn install(app: &mut TrackerApp) {
         quests: vec![
             QuestInfo {
                 quest_id: 780350196,
-                is_active: true,
-                details_loaded: true,
                 quest_type: QuestType::Kill,
                 name: "!Mission: Heras Crab".into(),
                 description: "Hunter Sean will gladly give you an order to shoot Heras Crab [365] in the region Ocean Shore.".into(),
@@ -288,8 +281,6 @@ pub fn install(app: &mut TrackerApp) {
             },
             QuestInfo {
                 quest_id: 1487746928,
-                is_active: true,
-                details_loaded: true,
                 quest_type: QuestType::DropHunt,
                 name: "!Mission: Forest Wolf".into(),
                 description: "Hunt Forest Wolf in Whispering Woods and bring back 6 pelts.".into(),
@@ -304,8 +295,6 @@ pub fn install(app: &mut TrackerApp) {
             },
             QuestInfo {
                 quest_id: 356,
-                is_active: true,
-                details_loaded: true,
                 quest_type: QuestType::Collect,
                 name: "Spirit of Five Spheres (Black)".into(),
                 description: "*[Morter looks at you]*\nYou want to get the Spirit of the Five Realms? Collect five spheres from each kingdom in the Sealed Bottle.".into(),

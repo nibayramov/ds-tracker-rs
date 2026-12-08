@@ -181,7 +181,6 @@ pub struct GearItem {
     pub item_id: i32,
     pub unique_id: i32,
     pub item_type: u8,
-    pub full_name: String,
     pub base_name: String,
     pub enchants: String,
     pub is_artifact: bool,
@@ -195,7 +194,6 @@ pub struct GearItem {
 #[derive(Clone, Debug, Default)]
 struct CachedGearMeta {
     item_type: u8,
-    full_name: String,
     base_name: String,
     enchants: String,
     is_artifact: bool,
@@ -541,8 +539,6 @@ impl QuestStatus {
 #[derive(Clone, Debug, Default)]
 pub struct QuestInfo {
     pub quest_id: i32,
-    pub is_active: bool,
-    pub details_loaded: bool,
     pub quest_type: QuestType,
     pub name: String,
     pub description: String,
@@ -562,7 +558,6 @@ pub struct GroundItemInfo {
     pub index: usize,
     pub entity_id: i32,
     pub amount: i32,
-    pub extra_id: u32,
     pub label: String,
     pub image_key: String,
 }
@@ -1520,8 +1515,6 @@ impl DarkSwordsReader {
             if quest_id == 0 {
                 continue;
             }
-            let is_active = buf[0x0C] != 0;
-            let details_loaded = buf[0x0D] != 0;
             let quest_type = QuestType::from_raw(i32::from_le_bytes([
                 buf[0x10], buf[0x11], buf[0x12], buf[0x13],
             ]));
@@ -1558,8 +1551,6 @@ impl DarkSwordsReader {
 
             let info = QuestInfo {
                 quest_id,
-                is_active,
-                details_loaded,
                 quest_type,
                 name,
                 description,
@@ -2136,7 +2127,6 @@ impl DarkSwordsReader {
 
         CachedGearMeta {
             item_type,
-            full_name: clean_first,
             base_name,
             enchants,
             is_artifact,
@@ -2440,7 +2430,6 @@ impl DarkSwordsReader {
                         item_id,
                         unique_id,
                         item_type: meta.item_type,
-                        full_name: meta.full_name.clone(),
                         base_name: meta.base_name.clone(),
                         enchants: meta.enchants.clone(),
                         is_artifact: meta.is_artifact,
@@ -2457,7 +2446,6 @@ impl DarkSwordsReader {
                         item_id,
                         unique_id,
                         item_type: 0,
-                        full_name: format!("Item #{item_id}"),
                         base_name: format!("Item #{item_id}"),
                         enchants: String::new(),
                         is_artifact: false,
@@ -2804,7 +2792,6 @@ impl DarkSwordsReader {
                             index: idx + 1,
                             entity_id,
                             amount,
-                            extra_id,
                             label,
                             image_key,
                         });

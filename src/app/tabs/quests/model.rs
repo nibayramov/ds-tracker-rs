@@ -173,8 +173,6 @@ pub fn build_enriched_quests(
             .map(|c| {
                 let info = QuestInfo {
                     quest_id: c.quest_id,
-                    is_active: true,
-                    details_loaded: !c.description.is_empty(),
                     quest_type: QuestType::from_raw(c.quest_type),
                     name: c.name.clone(),
                     description: c.description.clone(),
