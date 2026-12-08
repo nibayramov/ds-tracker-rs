@@ -177,6 +177,11 @@ impl PriceDb {
                 }
             }
 
+            // Older builds stored the player's tile (labelled "Tile (Region)") as a shop branch
+            // on every in-game shop read, producing dozens of bogus branches per shop. Web and
+            // shop-map towns never contain parentheses, so drop those rows.
+            let _ = conn.execute("DELETE FROM shop_locations WHERE town LIKE '%(%)'", []);
+
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT shop_key, town, location_id FROM shop_locations ORDER BY location_id ASC",
             ) {
@@ -352,12 +357,9 @@ impl PriceDb {
         });
         changed += before_len.saturating_sub(self.entries.len());
 
-        if location_id > 0 && !shop.shop_name.is_empty() {
-            self.merge_shop_branches(
-                &shop.shop_name,
-                &[(location_label.to_string(), location_id)],
-            );
-        }
+        // The player's tile is not a reliable shop location (the shop snapshot stays readable
+        // while walking around), so it is never stored as a shop branch. Branches come only
+        // from darkswords.net (shop-map catalog / shop-search rows).
 
         if changed > 0 {
             self.revision = self.revision.wrapping_add(1);
@@ -455,9 +457,75 @@ impl PriceDb {
         self.merge_branches(std::iter::once((shop_name, branches))) > 0
     }
 
-    /// Merge the full `shop-map` catalog into `shop_branches` and persist in a single transaction.
+    /// Replace a shop's branches with the full list from a darkswords.net shop-search row
+    /// (each row lists every current branch of the shop). Returns true if anything changed.
+    pub fn replace_shop_branches(&mut self, shop_name: &str, branches: &[(String, i32)]) -> bool {
+        self.replace_branches(std::iter::once((shop_name, branches))) > 0
+    }
+
+    /// Apply the full `shop-map` catalog: every listed shop's branches become exactly the
+    /// catalog's (dropping moved/closed locations). Shops absent from the catalog are kept.
     pub fn merge_shop_catalog(&mut self, catalog: &HashMap<String, Vec<(String, i32)>>) -> usize {
-        self.merge_branches(catalog.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
+        self.replace_branches(catalog.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
+    }
+
+    /// Authoritative replace: returns the number of shops whose branch list changed.
+    fn replace_branches<'a>(
+        &mut self,
+        shops: impl Iterator<Item = (&'a str, &'a [(String, i32)])>,
+    ) -> usize {
+        let mut changed: Vec<(String, Vec<(String, i32)>)> = Vec::new();
+        for (raw_key, branches) in shops {
+            let key = raw_key.trim().to_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let mut fresh: Vec<(String, i32)> = Vec::new();
+            for (town, lid) in branches {
+                if *lid > 0 && !fresh.iter().any(|(_, id)| id == lid) {
+                    fresh.push((town.trim().to_string(), *lid));
+                }
+            }
+            if fresh.is_empty() {
+                continue;
+            }
+            let same = self
+                .shop_branches
+                .get(&key)
+                .is_some_and(|old| *old == fresh);
+            if !same {
+                self.shop_branches.insert(key.clone(), fresh.clone());
+                changed.push((key, fresh));
+            }
+        }
+        if changed.is_empty() {
+            return 0;
+        }
+        self.db.with_conn(|conn| {
+            let Ok(tx) = conn.transaction() else {
+                return;
+            };
+            {
+                let Ok(mut del) = tx.prepare("DELETE FROM shop_locations WHERE shop_key = ?1")
+                else {
+                    return;
+                };
+                let Ok(mut ins) = tx.prepare(
+                    "INSERT OR REPLACE INTO shop_locations (shop_key, location_id, town)
+                     VALUES (?1, ?2, ?3)",
+                ) else {
+                    return;
+                };
+                for (key, list) in &changed {
+                    let _ = del.execute(params![key]);
+                    for (town, lid) in list {
+                        let _ = ins.execute(params![key, lid, town]);
+                    }
+                }
+            }
+            let _ = tx.commit();
+        });
+        changed.len()
     }
 
     /// Shared merge: returns the number of rows inserted or updated.
@@ -647,17 +715,18 @@ impl PriceDb {
         })
     }
 
-    /// Fill missing location_ids using the darkswords.net/library/shop-map catalog.
+    /// Fill missing or stale location_ids using the darkswords.net/library/shop-map catalog.
+    /// An ID not among the shop's current catalog branches is treated as stale.
     pub fn backfill_location_ids(
         &mut self,
         catalog: &HashMap<String, Vec<(String, i32)>>,
     ) -> usize {
         let mut filled = 0usize;
         for e in self.entries.values_mut() {
-            if e.location_id > 0 {
-                continue;
-            }
-            if let Some(branches) = catalog.get(&e.shop_name.to_lowercase()) {
+            if let Some(branches) = catalog.get(&e.shop_name.trim().to_lowercase()) {
+                if e.location_id > 0 && branches.iter().any(|(_, lid)| *lid == e.location_id) {
+                    continue;
+                }
                 let loc_lower = e.location.to_lowercase();
                 let picked = branches
                     .iter()
@@ -665,7 +734,7 @@ impl PriceDb {
                     .or_else(|| branches.first());
                 if let Some((town, lid)) = picked {
                     e.location_id = *lid;
-                    if e.location.is_empty() && !town.is_empty() {
+                    if !town.is_empty() {
                         e.location = town.clone();
                     }
                     filled += 1;
@@ -949,5 +1018,42 @@ mod tests {
 
         let reloaded = PriceDb::load(handle);
         assert!(reloaded.item_market_summary(77).is_none());
+    }
+
+    #[test]
+    fn catalog_replaces_stale_branches_and_load_drops_scan_rows() {
+        let handle = TrackerDb::open_in_memory();
+        let mut db = PriceDb::load(handle.clone());
+        db.merge_shop_branches("Nest", &[("Ice Castle".into(), 13243), ("City in Clouds".into(), 19590)]);
+        handle.with_conn(|c| {
+            c.execute(
+                "INSERT INTO shop_locations (shop_key, location_id, town) VALUES ('other', 19486, 'Square of Dawn (City in Clouds)')",
+                [],
+            )
+            .unwrap();
+        });
+
+        let mut catalog = HashMap::new();
+        catalog.insert("nest".to_string(), vec![("New Arkijah Town".to_string(), 21950)]);
+        assert_eq!(db.merge_shop_catalog(&catalog), 1);
+        assert_eq!(db.branches_for_shop("Nest"), &[("New Arkijah Town".to_string(), 21950)]);
+
+        let reloaded = PriceDb::load(handle);
+        assert_eq!(reloaded.branches_for_shop("nest"), &[("New Arkijah Town".to_string(), 21950)]);
+        assert!(reloaded.branches_for_shop("other").is_empty());
+    }
+
+    #[test]
+    fn backfill_rewrites_stale_location_id() {
+        let mut db = PriceDb::load(TrackerDb::open_in_memory());
+        db.ingest_web_listing(5, "Feather", "Nest", "Square of Dawn (City in Clouds)", 19486, 100, 1, "Sell");
+        db.ingest_web_listing(6, "Pelt", "Other", "Ark", 10, 100, 1, "Sell");
+        let mut catalog = HashMap::new();
+        catalog.insert("nest".to_string(), vec![("New Arkijah Town".to_string(), 21950)]);
+        catalog.insert("other".to_string(), vec![("Ark".to_string(), 10)]);
+        assert_eq!(db.backfill_location_ids(&catalog), 1);
+        let s = db.item_market_summary(5).unwrap();
+        assert_eq!(s.sell_listings[0].location_id, 21950);
+        assert_eq!(s.sell_listings[0].location, "New Arkijah Town");
     }
 }

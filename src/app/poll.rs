@@ -346,11 +346,33 @@ impl TrackerApp {
                                 self.resume_move_dest = Some(dest);
                             }
                         }
-                        let timer_due = self.last_collect.elapsed()
-                            >= Duration::from_millis(self.auto_collect_ms);
-                        if moved || timer_due {
+                        // Back-off: if the ground list does not change after several pickup
+                        // attempts, the item is unpickable (weight, full bag, not ours).
+                        // Slow down to one attempt per 10 s instead of hammering the server.
+                        let sig = snap
+                            .ground_items
+                            .iter()
+                            .fold(0u64, |h, g| {
+                                h.wrapping_mul(1_000_003)
+                                    .wrapping_add(g.entity_id as u64)
+                                    .wrapping_mul(31)
+                                    .wrapping_add(g.amount as u64)
+                            });
+                        if moved || sig != self.collect_sig {
+                            self.collect_sig = sig;
+                            self.collect_stuck_tries = 0;
+                        }
+                        let interval_ms = if self.collect_stuck_tries >= 3 {
+                            10_000
+                        } else {
+                            self.auto_collect_ms
+                        };
+                        let timer_due =
+                            self.last_collect.elapsed() >= Duration::from_millis(interval_ms);
+                        if timer_due || (moved && self.collect_stuck_tries < 3) {
                             if r.signal_collect_ground_item(0) {
                                 self.collect_count += 1;
+                                self.collect_stuck_tries += 1;
                                 self.last_collect = Instant::now();
                             }
                         }
@@ -404,12 +426,17 @@ impl TrackerApp {
                             let entity_id = snap.targets[idx].entity_id;
                             let timer_due = self.last_num0.elapsed()
                                 >= Duration::from_millis(self.auto_num0_ms);
-                            if should_trigger_auto_attack(
-                                moved,
-                                entity_id,
-                                self.last_auto_attack_entity_id,
-                                timer_due,
-                            ) {
+                            // Hard floor of 200 ms between attacks, even on target change.
+                            let min_gap_ok =
+                                self.last_num0.elapsed() >= Duration::from_millis(200);
+                            if min_gap_ok
+                                && should_trigger_auto_attack(
+                                    moved,
+                                    entity_id,
+                                    self.last_auto_attack_entity_id,
+                                    timer_due,
+                                )
+                            {
                                 self.selected_target = idx;
                                 if r.signal_target(idx) {
                                     self.num0_count += 1;
@@ -436,7 +463,16 @@ impl TrackerApp {
                                 &snap.active_path,
                                 false,
                             ) {
-                                if r.move_to_location(dest) {
+                                // Loop guard: stair cycles (A-B-A-B...) stop after 6 moves in 30 s.
+                                self.stair_moves
+                                    .retain(|t| t.elapsed() < Duration::from_secs(30));
+                                if self.stair_moves.len() >= 6 {
+                                    self.event = ev(
+                                        EventKind::Travel,
+                                        "Auto-Stairs paused: stair loop detected",
+                                    );
+                                } else if r.move_to_location(dest) {
+                                    self.stair_moves.push(Instant::now());
                                     let dir_lbl = if dest == snap.location.exit_up {
                                         "Up"
                                     } else {
@@ -849,6 +885,9 @@ impl TrackerApp {
         if q.is_empty() {
             return;
         }
+        if self.web_loading {
+            return;
+        }
         self.web_query = q.clone();
         self.price_subtab = PriceSubTab::WebSearch;
         self.web_loading = true;
@@ -878,7 +917,7 @@ impl TrackerApp {
                     Ok(list) => {
                         for r in &list {
                             if !r.shop_name.is_empty() && !r.branches.is_empty() {
-                                self.price_db.merge_shop_branches(&r.shop_name, &r.branches);
+                                self.price_db.replace_shop_branches(&r.shop_name, &r.branches);
                             }
                         }
                         self.web_status = if list.is_empty() {
@@ -931,30 +970,13 @@ impl TrackerApp {
         fallback_town: &str,
         extra_branches: &[(String, i32)],
     ) -> Vec<RankedShopBranch> {
-        let mut raw: Vec<(String, i32)> = Vec::new();
-        let mut push_unique = |town: &str, lid: i32| {
-            if lid <= 0 {
-                return;
-            }
-            if let Some(existing) = raw.iter_mut().find(|(_, id)| *id == lid) {
-                if existing.0.is_empty() && !town.is_empty() {
-                    existing.0 = town.to_string();
-                }
-            } else {
-                raw.push((town.to_string(), lid));
-            }
-        };
-
-        for (t, lid) in self.price_db.branches_for_shop(shop_name) {
-            push_unique(t, *lid);
-        }
-        for (t, lid) in extra_branches {
-            push_unique(t, *lid);
-        }
         let resolved_fallback = self.resolve_location_id(fallback_loc_id, fallback_town);
-        if resolved_fallback > 0 {
-            push_unique(fallback_town, resolved_fallback);
-        }
+        let raw = collect_branch_candidates(
+            self.price_db.branches_for_shop(shop_name),
+            extra_branches,
+            resolved_fallback,
+            fallback_town,
+        );
 
         let player_loc = self.snapshot.as_ref().map(|s| &s.location);
         rank_branches(&raw, &self.world_db.locations, player_loc)
@@ -1038,7 +1060,7 @@ impl TrackerApp {
                         self.price_db.clear_buys_for_item_deferred(iid);
                         for w in buyers {
                             if !w.shop_name.is_empty() && !w.branches.is_empty() {
-                                self.price_db.merge_shop_branches(&w.shop_name, &w.branches);
+                                self.price_db.replace_shop_branches(&w.shop_name, &w.branches);
                             }
                             let loc_id = Self::parse_loc_id(&w.loc_code);
                             if w.buy_price > 0 {
@@ -1280,6 +1302,37 @@ impl RankedShopBranch {
     }
 }
 
+/// Merge known web branches with the listing's own location. The listing's `fallback` ID
+/// (often the player's tile from an in-game scan) is used only when no web branch is known,
+/// because a known shop at an unlisted ID means the ID is stale.
+pub(crate) fn collect_branch_candidates(
+    known: &[(String, i32)],
+    extra: &[(String, i32)],
+    fallback_id: i32,
+    fallback_town: &str,
+) -> Vec<(String, i32)> {
+    let mut raw: Vec<(String, i32)> = Vec::new();
+    let mut push_unique = |raw: &mut Vec<(String, i32)>, town: &str, lid: i32| {
+        if lid <= 0 {
+            return;
+        }
+        if let Some(existing) = raw.iter_mut().find(|(_, id)| *id == lid) {
+            if existing.0.is_empty() && !town.is_empty() {
+                existing.0 = town.to_string();
+            }
+        } else {
+            raw.push((town.to_string(), lid));
+        }
+    };
+    for (t, lid) in known.iter().chain(extra) {
+        push_unique(&mut raw, t, *lid);
+    }
+    if fallback_id > 0 && (raw.is_empty() || raw.iter().any(|(_, id)| *id == fallback_id)) {
+        push_unique(&mut raw, fallback_town, fallback_id);
+    }
+    raw
+}
+
 pub(crate) fn rank_branches(
     raw: &[(String, i32)],
     locations: &HashMap<i32, TrackedLocation>,
@@ -1368,6 +1421,17 @@ mod branch_tests {
             marker: 0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn stale_fallback_ignored_when_web_branches_known() {
+        let known = vec![("New Arkijah Town".to_string(), 21950)];
+        let raw = collect_branch_candidates(&known, &[], 19486, "Square of Dawn (City in Clouds)");
+        assert_eq!(raw, known);
+        let raw = collect_branch_candidates(&[], &[], 19486, "Sun Disk");
+        assert_eq!(raw, vec![("Sun Disk".to_string(), 19486)]);
+        let raw = collect_branch_candidates(&[(String::new(), 21950)], &[], 21950, "Ark");
+        assert_eq!(raw, vec![("Ark".to_string(), 21950)]);
     }
 
     #[test]
