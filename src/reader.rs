@@ -720,6 +720,7 @@ pub struct DarkSwordsReader {
     last_chat_run_ptr: Cell<u32>,
     slow_cache: RefCell<Option<(std::time::Instant, SlowData)>>,
     missing_attempts: RefCell<HashMap<(i32, i32), std::time::Instant>>,
+    stats_cache: RefCell<Option<(std::time::Instant, Vec<FullStatEntry>)>>,
 }
 
 #[derive(Clone, Default)]
@@ -771,6 +772,7 @@ impl DarkSwordsReader {
             last_chat_run_ptr: Cell::new(0),
             slow_cache: RefCell::new(None),
             missing_attempts: RefCell::new(HashMap::new()),
+            stats_cache: RefCell::new(None),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
@@ -2812,7 +2814,18 @@ impl DarkSwordsReader {
                 .unwrap_or(0)
                 != 0;
 
-        let stats_table = self.read_stats_table();
+        let stats_table = {
+            let cached = self.stats_cache.borrow();
+            match &*cached {
+                Some((t, v)) if t.elapsed() < std::time::Duration::from_millis(400) => Some(v.clone()),
+                _ => None,
+            }
+        }
+        .unwrap_or_else(|| {
+            let v = self.read_stats_table();
+            *self.stats_cache.borrow_mut() = Some((std::time::Instant::now(), v.clone()));
+            v
+        });
         let find_row = |n: &str, fallback: StatRow| -> StatRow {
             stats_table
                 .iter()
