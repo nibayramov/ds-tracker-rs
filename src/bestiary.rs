@@ -398,7 +398,7 @@ impl BestiaryDb {
 
 // ── HTML Parsing (`darkswords.net/library/npc`) ────────────────────────────
 
-use crate::web_market::{decode_html, strip_tags};
+use crate::web_market::strip_tags;
 
 fn extract_int_after(haystack: &str, needle: &str) -> Option<i32> {
     let pos = haystack.find(needle)? + needle.len();

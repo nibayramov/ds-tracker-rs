@@ -185,53 +185,6 @@ impl WorldDb {
         });
     }
 
-    fn upsert_location(&self, l: &TrackedLocation) {
-        self.db.with_conn(|conn| {
-            let _ = conn.execute(
-                "INSERT INTO locations
-                 (location_id, location_name, x, y, z, region, kingdom, world, visits, last_seen, marker,
-                  exit_up, exit_down, exit_n, exit_s, exit_w, exit_e)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                 ON CONFLICT(location_id) DO UPDATE SET
-                    location_name = excluded.location_name,
-                    x = excluded.x,
-                    y = excluded.y,
-                    z = excluded.z,
-                    region = excluded.region,
-                    kingdom = excluded.kingdom,
-                    world = excluded.world,
-                    visits = excluded.visits,
-                    last_seen = excluded.last_seen,
-                    marker = excluded.marker,
-                    exit_up = excluded.exit_up,
-                    exit_down = excluded.exit_down,
-                    exit_n = excluded.exit_n,
-                    exit_s = excluded.exit_s,
-                    exit_w = excluded.exit_w,
-                    exit_e = excluded.exit_e",
-                params![
-                    l.location_id,
-                    l.location_name,
-                    l.x,
-                    l.y,
-                    l.z,
-                    l.region,
-                    l.kingdom,
-                    l.world,
-                    l.visits as i64,
-                    l.last_seen as i64,
-                    l.marker,
-                    l.exit_up,
-                    l.exit_down,
-                    l.exit_n,
-                    l.exit_s,
-                    l.exit_w,
-                    l.exit_e,
-                ],
-            );
-        });
-    }
-
     fn upsert_locations(&self, ids: &[i32]) {
         self.db.with_conn(|conn| {
             let Ok(tx) = conn.transaction() else {
@@ -570,9 +523,7 @@ impl WorldDb {
             }
         }
         self.generation = self.generation.wrapping_add(1);
-        if let Some(entry) = self.locations.get(&loc.location_id) {
-            self.upsert_location(entry);
-        }
+        self.upsert_locations(&[loc.location_id]);
     }
 
     pub fn record_mobs(&mut self, loc: &LocationInfo, targets: &[TargetInfo]) {

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::app::tabs::gear::{classify_weapon_kind, WeaponKind};
-use crate::reader::{ActiveAffect, GameSnapshot, InventoryItem, StatRow};
+use crate::reader::{ActiveAffect, GameSnapshot, InventoryItem};
 use crate::skills_db;
 
 /// Interactive "What-If" scenario toggles on the Stats page.
@@ -675,7 +675,7 @@ pub fn compute_telemetry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reader::{FullStatEntry, GearItem, GearStats, SkillInfo, StatsInfo, VitalsInfo};
+    use crate::reader::{FullStatEntry, GearItem, GearStats, SkillInfo, StatRow, StatsInfo, VitalsInfo};
 
     fn make_row(base: i32, guild: i32, eq: i32, magic: i32, presents: i32) -> StatRow {
         StatRow {
