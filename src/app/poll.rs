@@ -756,43 +756,43 @@ impl TrackerApp {
                                     q.target_loc_or_region = p.target_loc_or_region;
                                 }
                             }
-                            let (user_pinned, user_notes) = prev
-                                .map(|p| (p.user_pinned, p.user_notes.clone()))
-                                .unwrap_or_default();
-                            let candidate = CachedQuest {
-                                quest_id: q.quest_id,
-                                name: q.name.clone(),
-                                quest_type: q.quest_type.to_raw(),
-                                status: q.status.to_raw(),
-                                current_count: q.current_count,
-                                required_count: q.required_count,
-                                tracked: q.tracked,
-                                target_loc_or_region: q.target_loc_or_region,
-                                description: q.description.clone(),
-                                target_name: q.target_name.clone(),
-                                reward: q.reward.clone(),
-                                display_text: q.display_text.clone(),
-                                user_pinned,
-                                user_notes,
-                                last_seen: now_secs,
-                            };
                             let changed = match prev {
                                 None => true,
                                 Some(p) => {
-                                    p.name != candidate.name
-                                        || p.quest_type != candidate.quest_type
-                                        || p.status != candidate.status
-                                        || p.current_count != candidate.current_count
-                                        || p.required_count != candidate.required_count
-                                        || p.tracked != candidate.tracked
-                                        || p.target_loc_or_region != candidate.target_loc_or_region
-                                        || p.description != candidate.description
-                                        || p.target_name != candidate.target_name
-                                        || p.reward != candidate.reward
-                                        || p.display_text != candidate.display_text
+                                    p.name != q.name
+                                        || p.quest_type != q.quest_type.to_raw()
+                                        || p.status != q.status.to_raw()
+                                        || p.current_count != q.current_count
+                                        || p.required_count != q.required_count
+                                        || p.tracked != q.tracked
+                                        || p.target_loc_or_region != q.target_loc_or_region
+                                        || p.description != q.description
+                                        || p.target_name != q.target_name
+                                        || p.reward != q.reward
+                                        || p.display_text != q.display_text
                                 }
                             };
                             if changed {
+                                let (user_pinned, user_notes) = prev
+                                    .map(|p| (p.user_pinned, p.user_notes.clone()))
+                                    .unwrap_or_default();
+                                let candidate = CachedQuest {
+                                    quest_id: q.quest_id,
+                                    name: q.name.clone(),
+                                    quest_type: q.quest_type.to_raw(),
+                                    status: q.status.to_raw(),
+                                    current_count: q.current_count,
+                                    required_count: q.required_count,
+                                    tracked: q.tracked,
+                                    target_loc_or_region: q.target_loc_or_region,
+                                    description: q.description.clone(),
+                                    target_name: q.target_name.clone(),
+                                    reward: q.reward.clone(),
+                                    display_text: q.display_text.clone(),
+                                    user_pinned,
+                                    user_notes,
+                                    last_seen: now_secs,
+                                };
                                 self.quest_cache.insert(q.quest_id, candidate.clone());
                                 dirty.push(candidate);
                             }
