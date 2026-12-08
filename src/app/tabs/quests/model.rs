@@ -67,11 +67,6 @@ impl EnrichedQuest {
         self.info.required_count > 0
     }
 
-    pub fn has_details(&self) -> bool {
-        !self.info.description.is_empty()
-            || !self.info.target_name.is_empty()
-            || !self.info.reward.is_empty()
-    }
 }
 
 /// Extract the mob name from a `!Mission: <Mob>` title or explicit `target_name`.

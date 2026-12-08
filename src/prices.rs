@@ -654,19 +654,6 @@ impl PriceDb {
         map
     }
 
-    /// Best market to sell an item: ONLY highest Buy Order (what shops actually pay you).
-    pub fn best_sell_target(&self, item_id: i32) -> Option<PriceEntry> {
-        self.entries
-            .values()
-            .filter(|e| {
-                e.item_id == item_id
-                    && (e.side.eq_ignore_ascii_case("Buy") || e.side.eq_ignore_ascii_case("Alt"))
-                    && e.price > 0
-            })
-            .max_by(|a, b| a.price.cmp(&b.price).then_with(|| (a.location_id > 0).cmp(&(b.location_id > 0))))
-            .cloned()
-    }
-
     /// Summary of Buy Order prices only (what shops pay you when selling).
     pub fn buy_summary_for_item(&self, item_id: i32) -> Option<ItemPriceSummary> {
         let mut listings: Vec<PriceEntry> = self
@@ -911,36 +898,6 @@ impl PriceDb {
 
     pub fn path_display(&self) -> String {
         self.db.path().to_string_lossy().into_owned()
-    }
-
-    pub fn summaries(&self) -> Vec<ItemPriceSummary> {
-        let mut by_item: HashMap<i32, Vec<PriceEntry>> = HashMap::new();
-        for e in self.entries.values() {
-            by_item.entry(e.item_id).or_default().push(e.clone());
-        }
-
-        let mut out = Vec::with_capacity(by_item.len());
-        for (item_id, mut listings) in by_item {
-            listings.sort_by_key(|e| e.price);
-            let min_price = listings.first().map(|e| e.price).unwrap_or(0);
-            let max_price = listings.last().map(|e| e.price).unwrap_or(0);
-            let sum: u128 = listings.iter().map(|e| e.price as u128).sum();
-            let avg_price = (sum / listings.len().max(1) as u128) as u64;
-            let item_name = listings
-                .first()
-                .map(|e| e.item_name.clone())
-                .unwrap_or_else(|| format!("Item #{item_id}"));
-
-            out.push(ItemPriceSummary {
-                item_id,
-                item_name,
-                min_price,
-                max_price,
-                avg_price,
-                listings,
-            });
-        }
-        out
     }
 
     pub fn summary_for_item(&self, item_id: i32) -> Option<ItemPriceSummary> {

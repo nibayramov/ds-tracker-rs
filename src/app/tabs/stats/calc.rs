@@ -208,14 +208,6 @@ pub fn stat_total(snap: &GameSnapshot, name: &str) -> i32 {
     }
 }
 
-pub fn stat_row<'a>(snap: &'a GameSnapshot, name: &str) -> Option<&'a StatRow> {
-    snap.stats
-        .table
-        .iter()
-        .find(|e| e.name.eq_ignore_ascii_case(name))
-        .map(|e| &e.row)
-}
-
 fn find_skill_level(snap: &GameSnapshot, needle: &str) -> Option<i32> {
     let lo = needle.to_ascii_lowercase();
     snap.skills

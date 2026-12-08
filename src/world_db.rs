@@ -747,41 +747,6 @@ impl WorldDb {
         self.upsert_drops(&[key]);
     }
 
-    pub fn unique_mob_count(&self) -> usize {
-        let mut set = HashSet::new();
-        for m in self.mobs.values() {
-            set.insert(m.mob_name.as_str());
-        }
-        for d in self.drops.values() {
-            set.insert(d.mob_name.as_str());
-        }
-        set.len()
-    }
-
-    pub fn unique_region_count(&self) -> usize {
-        let mut set = HashSet::new();
-        for l in self.locations.values() {
-            let key = if !l.region.is_empty() {
-                l.region.as_str()
-            } else if !l.location_name.is_empty() {
-                l.location_name.as_str()
-            } else {
-                continue;
-            };
-            set.insert(key);
-        }
-        for m in self.mobs.values() {
-            let key = if !m.region.is_empty() {
-                m.region.as_str()
-            } else if !m.location_name.is_empty() {
-                m.location_name.as_str()
-            } else {
-                continue;
-            };
-            set.insert(key);
-        }
-        set.len()
-    }
 }
 
 #[cfg(test)]

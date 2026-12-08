@@ -129,6 +129,7 @@ impl BestiaryDb {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    #[cfg(test)]
     pub fn get(&self, mob_name: &str) -> Option<&BestiaryMob> {
         let nk = normalize_mob_key(mob_name);
         self.mobs
