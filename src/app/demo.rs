@@ -83,6 +83,7 @@ pub fn install(app: &mut TrackerApp) {
 
     let snap = GameSnapshot {
         slow_gen: 0,
+        seq: 0,
         build_cache: Default::default(),
         name: "Elaril Nightbloom".into(),
         level: 37,

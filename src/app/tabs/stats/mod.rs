@@ -56,6 +56,7 @@ pub struct StatsUiState {
     pub scenario: StatsScenario,
     pub matrix_filter: StatMatrixFilter,
     pub guilds_ui: guilds::GuildsUiState,
+    pub tel_cache: Option<(u64, u64, StatsScenario, calc::StatsTelemetry)>,
 }
 
 impl TrackerApp {
@@ -67,7 +68,23 @@ impl TrackerApp {
         wide: bool,
     ) {
         let build = detect_build(snap);
-        let tel = compute_telemetry(snap, &self.inventory_items, &self.stats_ui.scenario);
+        let tel = match &self.stats_ui.tel_cache {
+            Some((seq, inv_gen, sc, t))
+                if *seq == snap.seq && *inv_gen == self.inventory_gen && *sc == self.stats_ui.scenario =>
+            {
+                t.clone()
+            }
+            _ => {
+                let t = compute_telemetry(snap, &self.inventory_items, &self.stats_ui.scenario);
+                self.stats_ui.tel_cache = Some((
+                    snap.seq,
+                    self.inventory_gen,
+                    self.stats_ui.scenario.clone(),
+                    t.clone(),
+                ));
+                t
+            }
+        };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])

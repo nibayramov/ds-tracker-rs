@@ -585,6 +585,8 @@ pub struct GameSnapshot {
     pub spells: std::sync::Arc<Vec<SkillInfo>>,
     /// Bumps whenever the slow-read data (guilds/skills/spells) is re-read.
     pub slow_gen: u64,
+    /// Monotonic snapshot counter, stamped by the app when a snapshot is accepted.
+    pub seq: u64,
     /// Lazily computed per-snapshot build detection (see `gear::build::detect_build`).
     pub build_cache: std::cell::OnceCell<crate::app::tabs::gear::build::BuildContext>,
     pub gear: Vec<GearItem>,
@@ -2908,6 +2910,7 @@ impl DarkSwordsReader {
             skills,
             spells,
             slow_gen,
+            seq: 0,
             build_cache: Default::default(),
             gear,
             quests,

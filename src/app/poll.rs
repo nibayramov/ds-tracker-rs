@@ -825,6 +825,8 @@ impl TrackerApp {
                         }
                     }
 
+                    self.snap_seq = self.snap_seq.wrapping_add(1);
+                    snap.seq = self.snap_seq;
                     self.snapshot = Some(snap);
                 }
                 None => {

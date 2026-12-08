@@ -12,7 +12,7 @@ use crate::reader::{ActiveAffect, GameSnapshot, InventoryItem};
 use crate::skills_db;
 
 /// Interactive "What-If" scenario toggles on the Stats page.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StatsScenario {
     pub grindstone_2x: bool,
     pub sanctuary_50: bool,
