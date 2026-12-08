@@ -75,7 +75,12 @@ impl TrackerApp {
                 t.clone()
             }
             _ => {
-                let t = compute_telemetry(snap, &self.inventory_items, &self.stats_ui.scenario);
+                let t = compute_telemetry(
+                    snap,
+                    &self.inventory_items,
+                    &self.stats_ui.scenario,
+                    Some(&self.combat_log),
+                );
                 self.stats_ui.tel_cache = Some((
                     snap.seq,
                     self.inventory_gen,
@@ -150,6 +155,11 @@ impl TrackerApp {
                                 panels::render_buffs_and_potions_panel(ui, &tel);
                                 panels::render_superpowers_panel(ui, &tel);
                                 panels::render_triggers_panel(ui, &tel);
+                                if panels::render_combat_log_panel(ui, &self.combat_log, &tel) {
+                                    self.combat_log = Default::default();
+                        self.stats_ui.tel_cache = None;
+                                    self.stats_ui.tel_cache = None;
+                                }
                             },
                         );
                     });
@@ -159,6 +169,10 @@ impl TrackerApp {
                     panels::render_ehp_panel(ui, &tel);
                     panels::render_superpowers_panel(ui, &tel);
                     panels::render_triggers_panel(ui, &tel);
+                    if panels::render_combat_log_panel(ui, &self.combat_log, &tel) {
+                        self.combat_log = Default::default();
+                        self.stats_ui.tel_cache = None;
+                    }
                     panels::render_stat_matrix_panel(
                         ui,
                         snap,

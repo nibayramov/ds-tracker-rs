@@ -277,6 +277,12 @@ pub enum UiAction {
     OpenQuestInGame(i32),
     /// Open a mob directly in World Codex -> Mobs.
     OpenMob(String),
+    /// Drag a bag item to the empty bag cell centered at `to` (bag-panel client pixels).
+    MoveBagItem { slot_ptr: u32, to: (i32, i32), name: String },
+    /// Drag a bag item onto canonical paperdoll slot `equip_idx`.
+    EquipItem { slot_ptr: u32, equip_idx: usize, name: String },
+    /// Unequip canonical paperdoll slot `equip_idx` into the bag.
+    UnequipItem { equip_idx: usize, name: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

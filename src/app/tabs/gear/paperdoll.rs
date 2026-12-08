@@ -12,6 +12,7 @@ use crate::reader::{GameSnapshot, GearItem};
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
+use super::dnd::{active_payload, fits_slot, paint_drag_source, paint_drop_target, InvDragPayload};
 use super::card::{bonus_modifier_pill, draw_item_sprite_box, draw_rarity_sheen};
 use super::model::{
     collect_stat_entries, display_name, durability_pct, fallback_icon, slot_color, GearSummary,
@@ -212,7 +213,7 @@ impl TrackerApp {
             .hovered_inv_target
             .filter(|h| h.slot_idx == slot_idx);
 
-        let clicked = if let Some(item) = item_opt {
+        let resp = if let Some(item) = item_opt {
             let ctx = ui.ctx().clone();
             let tex = self.resolve_item_texture(&ctx, item.item_id);
             let (stat_hl, dimmed) = match self.hovered_bonus_stat {
@@ -244,7 +245,42 @@ impl TrackerApp {
             )
         };
 
-        if clicked {
+        // Drag an equipped item out (drop on the bag to unequip).
+        if let Some(item) = item_opt {
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    InvDragPayload::Equipped { equip_idx: slot_idx, item_id: item.item_id },
+                );
+            }
+        }
+        // Drop a bag item here to equip it.
+        if let Some(p) = active_payload(ui.ctx()) {
+            match *p {
+                InvDragPayload::Equipped { equip_idx, .. } if equip_idx == slot_idx => {
+                    paint_drag_source(ui, resp.rect);
+                }
+                InvDragPayload::Bag { fits, .. } if resp.contains_pointer() => {
+                    paint_drop_target(ui, resp.rect, fits_slot(fits, slot_idx));
+                }
+                _ => {}
+            }
+        }
+        if let Some(p) = resp.dnd_release_payload::<InvDragPayload>() {
+            if let InvDragPayload::Bag { slot_ptr, fits, .. } = *p {
+                if fits_slot(fits, slot_idx) {
+                    let name = self
+                        .inventory_items
+                        .iter()
+                        .find(|i| i.slot_ptr == slot_ptr)
+                        .map(|i| i.base_name.clone())
+                        .unwrap_or_default();
+                    self.pending.push(UiAction::EquipItem { slot_ptr, equip_idx: slot_idx, name });
+                }
+            }
+        }
+
+        if resp.clicked() {
             if self.selected_gear_slot == Some(slot_idx) {
                 self.selected_gear_slot = None;
             } else {
@@ -254,7 +290,7 @@ impl TrackerApp {
     }
 }
 
-/// Draw an equipped 72×72 paperdoll slot tile. Returns `true` on left-click.
+/// Draw an equipped 72×72 paperdoll slot tile (click + drag source).
 #[allow(clippy::too_many_arguments)]
 fn render_equipped_tile(
     ui: &mut Ui,
@@ -267,9 +303,9 @@ fn render_equipped_tile(
     gear_fp: u64,
     tooltip_cache: &mut TooltipCache,
     actions: &mut Vec<UiAction>,
-) -> bool {
+) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(SLOT_SIZE, SLOT_SIZE), Sense::click());
+        ui.allocate_exact_size(Vec2::new(SLOT_SIZE, SLOT_SIZE), Sense::click_and_drag());
 
     let sc = slot_color(item.slot_order, &item.slot);
     let (border_col, border_w) = if let Some((hl_col, _)) = stat_highlight {
@@ -366,7 +402,7 @@ fn render_equipped_tile(
         actions.push(UiAction::WebSearch(item.base_name.clone()));
     }
 
-    let left_clicked = resp.clicked();
+    let out = resp.clone();
     let name = display_name(item);
     resp.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_ui(|ui| {
@@ -375,21 +411,21 @@ fn render_equipped_tile(
                 item,
                 name,
                 gear_fp,
-                Some("Click to filter bag  •  Right-click for market"),
+                Some("Click to filter bag  •  Drag to bag to unequip  •  Right-click for market"),
             );
         });
 
-    left_clicked
+    out
 }
 
-/// Draw an empty 72×72 paperdoll slot placeholder. Returns `true` on left-click.
+/// Draw an empty 72×72 paperdoll slot placeholder (click + drop target).
 fn render_empty_paperdoll_slot(
     ui: &mut Ui,
     slot_idx: usize,
     selected: bool,
     hover_hint: Option<HoveredSlotHint>,
     dimmed: bool,
-) -> bool {
+) -> egui::Response {
     let def = &CANONICAL_SLOTS[slot_idx];
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(SLOT_SIZE, SLOT_SIZE), Sense::click());
@@ -454,13 +490,13 @@ fn render_empty_paperdoll_slot(
         },
     );
 
-    let clicked = resp.clicked();
+    let out = resp.clone();
     resp.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_ui(|ui| { ui.label(format!(
             "{} (Empty)\nClick to filter inventory for {}",
             def.name, def.name
         )); });
-    clicked
+    out
 }
 
 fn slot_border_style(

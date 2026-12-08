@@ -12,13 +12,14 @@ use eframe::egui::{
 
 use crate::app::state::{HoverSlotKind, HoveredSlotHint, InvFilter, UiAction};
 use crate::app::TrackerApp;
-use crate::reader::{GameSnapshot, GearItem, InventoryItem};
+use crate::reader::{bag_cell_center, GameSnapshot, GearItem, InventoryItem};
 use crate::ui::icons;
 use crate::ui::theme::*;
 use crate::ui::widgets::*;
 
 use super::build::{StatWeights, UpgradeStatus};
 use super::cache::CachedInvItem;
+use super::dnd::{active_payload, paint_drag_source, paint_drop_target, InvDragPayload};
 use super::card::{draw_item_sprite_box, draw_rarity_sheen};
 use super::model::CANONICAL_SLOTS;
 
@@ -27,6 +28,8 @@ const INV_COLS: usize = 5;
 const TILE_SIZE: f32 = 75.0;
 const ROW_GAP: f32 = 10.0;
 const ROW_STEP: f32 = TILE_SIZE + ROW_GAP;
+/// In-game bag capacity in rows (75 cells / 5 columns).
+const BAG_MAX_ROWS: usize = 15;
 
 impl TrackerApp {
     #[allow(clippy::too_many_arguments)]
@@ -226,8 +229,18 @@ impl TrackerApp {
             && self.selected_gear_slot.is_none()
             && self.inv_search.trim().is_empty();
 
+        // Top of grid row 0 in bag-panel pixels (same origin `build_spatial_grid` uses).
+        let bag_y0 = self.inventory_items.iter().map(|i| i.grid_y).min().unwrap_or(0);
+        let drag_payload = active_payload(ui.ctx());
+        let mut drop_action: Option<UiAction> = None;
+
         let grid_rows: Vec<[Option<usize>; INV_COLS]> = if spatial_mode {
-            build_spatial_grid(&self.inventory_items)
+            let mut rows = build_spatial_grid(&self.inventory_items);
+            // One spare empty row so items can be dropped below the last occupied row.
+            if !rows.is_empty() && rows.len() < BAG_MAX_ROWS {
+                rows.push([None; INV_COLS]);
+            }
+            rows
         } else {
             let slice = self.inv_cache.sync_filter(
                 self.inv_filter,
@@ -283,7 +296,17 @@ impl TrackerApp {
                     for (slot_i, cell) in row_cells.iter().enumerate() {
                         let Some(item_idx) = *cell else {
                             if spatial_mode {
-                                render_empty_inventory_tile(ui);
+                                let resp = render_empty_inventory_tile(ui);
+                                if resp.dnd_hover_payload::<InvDragPayload>().is_some() {
+                                    paint_drop_target(ui, resp.rect, true);
+                                }
+                                if let Some(p) = resp.dnd_release_payload::<InvDragPayload>() {
+                                    drop_action = self.bag_drop_action(
+                                        *p,
+                                        bag_cell_center(bag_y0, slot_i as i32, row_idx as i32),
+                                        snap,
+                                    );
+                                }
                             }
                             continue;
                         };
@@ -298,6 +321,47 @@ impl TrackerApp {
                             player_level,
                             has_buy,
                         );
+                        if resp.drag_started() && item.slot_ptr != 0 {
+                            egui::DragAndDrop::set_payload(
+                                ui.ctx(),
+                                InvDragPayload::Bag {
+                                    slot_ptr: item.slot_ptr,
+                                    item_id: item.item_id,
+                                    fits: cached.verdict.as_ref().and_then(|v| v.canonical_idx),
+                                },
+                            );
+                        }
+                        if let Some(p) = drag_payload.as_deref() {
+                            if matches!(p, InvDragPayload::Bag { slot_ptr, .. } if *slot_ptr == item.slot_ptr) {
+                                paint_drag_source(ui, resp.rect);
+                            } else if resp.contains_pointer() {
+                                // Occupied cell: bag item swaps places (in-game swap),
+                                // equipped item is unequipped.
+                                paint_drop_target(
+                                    ui,
+                                    resp.rect,
+                                    spatial_mode || matches!(p, InvDragPayload::Equipped { .. }),
+                                );
+                            }
+                        }
+                        if let Some(p) = resp.dnd_release_payload::<InvDragPayload>() {
+                            match *p {
+                                InvDragPayload::Equipped { .. } => {
+                                    drop_action = self.bag_drop_action(*p, (0, 0), snap);
+                                }
+                                // Drop on another item: the game swaps the two cells.
+                                InvDragPayload::Bag { slot_ptr, .. }
+                                    if spatial_mode && slot_ptr != item.slot_ptr =>
+                                {
+                                    drop_action = self.bag_drop_action(
+                                        *p,
+                                        bag_cell_center(bag_y0, slot_i as i32, row_idx as i32),
+                                        snap,
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
                         if resp.hovered() {
                             if let Some(ref v) = cached.verdict {
                                 if let Some(slot_idx) = v.canonical_idx {
@@ -349,6 +413,10 @@ impl TrackerApp {
                         });
                     }
                 });
+            }
+
+            if let Some(a) = drop_action.take() {
+                self.pending.push(a);
             }
 
             // Reserve exact height for off-screen rows below the viewport
@@ -644,6 +712,38 @@ impl TrackerApp {
     }
 }
 
+impl TrackerApp {
+    /// Turn a drop on the bag grid into a game action. `to` is the target cell center
+    /// (bag-panel pixels); unused for equipped items, which go to the first free cell.
+    fn bag_drop_action(
+        &self,
+        payload: InvDragPayload,
+        to: (i32, i32),
+        snap: &GameSnapshot,
+    ) -> Option<UiAction> {
+        match payload {
+            InvDragPayload::Bag { slot_ptr, .. } => {
+                let name = self
+                    .inventory_items
+                    .iter()
+                    .find(|i| i.slot_ptr == slot_ptr)
+                    .map(|i| i.base_name.clone())
+                    .unwrap_or_default();
+                Some(UiAction::MoveBagItem { slot_ptr, to, name })
+            }
+            InvDragPayload::Equipped { equip_idx, .. } => {
+                let name = snap
+                    .gear
+                    .iter()
+                    .find(|g| g.slot_order as usize == equip_idx)
+                    .map(|g| g.base_name.clone())
+                    .unwrap_or_default();
+                Some(UiAction::UnequipItem { equip_idx, name })
+            }
+        }
+    }
+}
+
 fn max_carry_weight(snap: &GameSnapshot, carry_bonus: i32) -> i32 {
     let base_str = (snap.stats.str_stat.base + snap.stats.str_stat.guild).max(0);
     100 + base_str * 10 + carry_bonus.max(0)
@@ -742,8 +842,8 @@ fn build_spatial_grid(items: &[InventoryItem]) -> Vec<[Option<usize>; INV_COLS]>
     rows
 }
 
-fn render_empty_inventory_tile(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::hover());
+fn render_empty_inventory_tile(ui: &mut Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::hover());
     let p = ui.painter();
     p.rect_filled(
         rect,
@@ -756,6 +856,7 @@ fn render_empty_inventory_tile(ui: &mut Ui) {
         Stroke::new(1.0_f32, Color32::from_rgb(0x1E, 0x22, 0x2E)),
         StrokeKind::Inside,
     );
+    resp
 }
 
 /// Compute the visible row range `[start..end)` intersecting `[clip_top..clip_bottom]`,
@@ -785,7 +886,8 @@ fn render_inventory_tile(
     player_level: i32,
     has_buy_order: bool,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(TILE_SIZE, TILE_SIZE), Sense::click_and_drag());
 
     let verdict = cached.verdict.as_ref();
     let is_upgrade = matches!(verdict.map(|v| &v.status), Some(UpgradeStatus::Upgrade));

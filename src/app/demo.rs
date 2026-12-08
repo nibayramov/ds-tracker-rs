@@ -348,55 +348,55 @@ pub fn install(app: &mut TrackerApp) {
     ];
     app.inventory_items = vec![
         InventoryItem {
-            grid_x: 0, grid_y: 0, item_id: 601, unique_id: 1, item_type: 1, qty: 1,
+            slot_ptr: 0, grid_x: 0, grid_y: 0, item_id: 601, unique_id: 1, item_type: 1, qty: 1,
             base_name: "Elven Hood of Shadow [36]".into(),
             enchants: "of Quickness +65 of Vampire +30".into(),
             is_artifact: true, item_level: 36, durability: 2500, max_durability: 2500, weight: 8,
             stats: GearStats { dex: 12, bonus_dam: 8, vampire: 3, ..Default::default() },
         },
         InventoryItem {
-            grid_x: 1, grid_y: 0, item_id: 602, unique_id: 2, item_type: 6, qty: 1,
+            slot_ptr: 0, grid_x: 1, grid_y: 0, item_id: 602, unique_id: 2, item_type: 6, qty: 1,
             base_name: "Shadowfang Dagger [45]".into(),
             enchants: "of Gods +70 of Quickness +50".into(),
             is_artifact: true, item_level: 45, durability: 3000, max_durability: 3000, weight: 6,
             stats: GearStats { base_min_dam: 9, base_max_dam: 15, bonus_dam: 6, dex: 5, chth: 16, ..Default::default() },
         },
         InventoryItem {
-            grid_x: 2, grid_y: 0, item_id: 604, unique_id: 9, item_type: 6, qty: 1,
+            slot_ptr: 0, grid_x: 2, grid_y: 0, item_id: 604, unique_id: 9, item_type: 6, qty: 1,
             base_name: "Fenix Axe [36]".into(),
             enchants: "of Precision +25 of Understanding +54".into(),
             is_artifact: true, item_level: 36, durability: 3000, max_durability: 3000, weight: 10,
             stats: GearStats { base_min_dam: 12, base_max_dam: 20, chth: 25, mana_steal: 3, ..Default::default() },
         },
         InventoryItem {
-            grid_x: 2, grid_y: 0, item_id: 504, unique_id: 3, qty: 9,
+            slot_ptr: 0, grid_x: 2, grid_y: 0, item_id: 504, unique_id: 3, qty: 9,
             base_name: "Healing Potion".into(),
             ..Default::default()
         },
         InventoryItem {
-            grid_x: 3, grid_y: 0, item_id: 501, unique_id: 4, qty: 14,
+            slot_ptr: 0, grid_x: 3, grid_y: 0, item_id: 501, unique_id: 4, qty: 14,
             base_name: "Wolf Pelt".into(),
             ..Default::default()
         },
         InventoryItem {
-            grid_x: 4, grid_y: 0, item_id: 502, unique_id: 5, qty: 32,
+            slot_ptr: 0, grid_x: 4, grid_y: 0, item_id: 502, unique_id: 5, qty: 32,
             base_name: "Dog Fang".into(),
             ..Default::default()
         },
         InventoryItem {
-            grid_x: 0, grid_y: 1, item_id: 603, unique_id: 6, qty: 1,
+            slot_ptr: 0, grid_x: 0, grid_y: 1, item_id: 603, unique_id: 6, qty: 1,
             base_name: "Rusty Iron Boots [120]".into(),
             item_level: 120, durability: 400, max_durability: 800, weight: 12,
             stats: GearStats { str_stat: 8, ac: 15, ..Default::default() },
             ..Default::default()
         },
         InventoryItem {
-            grid_x: 1, grid_y: 1, item_id: 503, unique_id: 7, qty: 2,
+            slot_ptr: 0, grid_x: 1, grid_y: 1, item_id: 503, unique_id: 7, qty: 2,
             base_name: "Treant Heartwood".into(),
             ..Default::default()
         },
         InventoryItem {
-            grid_x: 2, grid_y: 1, item_id: 505, unique_id: 8, qty: 6,
+            slot_ptr: 0, grid_x: 2, grid_y: 1, item_id: 505, unique_id: 8, qty: 6,
             base_name: "Boar Tusk".into(),
             ..Default::default()
         },

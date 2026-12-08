@@ -11,6 +11,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 rusqlite = { version = "0.32", features = ["bundled"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",

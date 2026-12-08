@@ -128,6 +128,8 @@ pub struct TrackerApp {
     prev_bag_counts: Option<HashMap<i32, usize>>,
     prev_gear_counts: HashMap<i32, usize>,
     pending_chat_loots: Vec<poll::PendingChatLoot>,
+    /// Fight stats measured from the live chat log (Stats page).
+    pub(crate) combat_log: crate::combat_log::CombatLog,
     last_drop_note: String,
     bag_sync_running: bool,
     bag_sync_rx: Option<Receiver<(i32, String, Option<Vec<WebListing>>)>>,
@@ -289,6 +291,7 @@ impl TrackerApp {
             prev_bag_counts: None,
             prev_gear_counts: HashMap::new(),
             pending_chat_loots: Vec::new(),
+            combat_log: Default::default(),
             last_drop_note: String::new(),
             bag_sync_running: false,
             bag_sync_rx: None,
@@ -434,6 +437,15 @@ impl TrackerApp {
         }
     }
 
+    /// Status-bar feedback for an inventory drag & drop signal.
+    fn report_inv_signal(&mut self, res: Option<Result<(), String>>, ok_text: String) {
+        match res {
+            Some(Ok(())) => self.notify(EventKind::Info, ok_text),
+            Some(Err(e)) => self.notify(EventKind::Warn, format!("Inventory: {e}")),
+            None => self.notify(EventKind::Warn, "Inventory: game not attached"),
+        }
+    }
+
     fn process_actions(&mut self, ctx: &egui::Context) {
         for action in std::mem::take(&mut self.pending) {
             match action {
@@ -460,6 +472,18 @@ impl TrackerApp {
                             }
                         }
                     }
+                }
+                UiAction::MoveBagItem { slot_ptr, to, name } => {
+                    let res = self.reader.as_ref().map(|r| r.signal_move_bag_item(slot_ptr, to));
+                    self.report_inv_signal(res, format!("Moved {name}"));
+                }
+                UiAction::EquipItem { slot_ptr, equip_idx, name } => {
+                    let res = self.reader.as_ref().map(|r| r.signal_equip_item(slot_ptr, equip_idx));
+                    self.report_inv_signal(res, format!("Equipping {name}"));
+                }
+                UiAction::UnequipItem { equip_idx, name } => {
+                    let res = self.reader.as_ref().map(|r| r.signal_unequip_item(equip_idx));
+                    self.report_inv_signal(res, format!("Unequipping {name}"));
                 }
                 UiAction::OpenTab(tab) => {
                     self.active_tab = tab;

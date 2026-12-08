@@ -539,7 +539,15 @@ impl TrackerApp {
                     // Read exact corpse-loot lines from DarkSwords' live chat log (TdsChatView).
                     // Ground pickups ("You pick up Mandrake Root."), crop gathering, and currency
                     // are ignored by parse_corpse_loot_line so plants are never attributed to mobs.
-                    for loot in r.poll_new_chat_loots() {
+                    // The same lines feed the Stats page combat log (hits, Backstab, procs).
+                    let chat_lines = r.poll_new_chat_lines();
+                    for line in &chat_lines {
+                        self.combat_log.push_line(line);
+                    }
+                    for loot in chat_lines
+                        .iter()
+                        .filter_map(|l| crate::reader::parse_corpse_loot_line(l))
+                    {
                         self.pending_chat_loots.push(PendingChatLoot {
                             mob_name: loot.mob_name,
                             base_name: loot.base_name,

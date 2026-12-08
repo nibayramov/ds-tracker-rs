@@ -514,10 +514,18 @@ pub(super) fn effective_weights(archetype: BuildArchetype, prefs: &GearRecPrefs)
                 w.str_stat = 2.85;
                 w.con = 0.65;
                 w.soaking = 2.50;
-                w.chth = 0.13;
+                // Measured in-game (combat log): 100% hit rate vs mobs at this level, so CHTH
+                // adds nothing; ABS removes a flat amount from every mob hit (~15% of hits taken).
+                w.chth = 0.0;
                 w.ac = 0.01;
-                w.abs = 0.015;
+                w.abs = 0.05;
+                // MP pool stays full from small amounts; only Sanctuary/buffs need mana.
+                w.mana_steal = 2.5;
             }
+            // Monster spells always land (wiki), so elemental resists do nothing in PvE.
+            w.fire_res = 0.0;
+            w.cold_res = 0.0;
+            w.light_res = 0.0;
         }
         ContentFocus::Balanced => {}
         ContentFocus::PvP => {

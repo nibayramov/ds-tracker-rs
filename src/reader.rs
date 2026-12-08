@@ -398,6 +398,8 @@ pub struct BagItem {
 
 #[derive(Clone, Debug, Default)]
 pub struct InventoryItem {
+    /// Live `TdsInventoryItem` pointer in `DarkSwords.exe` (0 for demo/test data).
+    pub slot_ptr: u32,
     pub grid_x: i32,
     pub grid_y: i32,
     pub item_id: i32,
@@ -655,6 +657,24 @@ fn split_gear_name(raw: &str) -> (String, String, bool) {
     (clean.to_string(), String::new(), is_artifact)
 }
 
+/// `TMainForm` player-data offsets as of DarkSwords.exe 4.1.0.3. Always add them to the
+/// calibrated base from `DarkSwordsReader::player_data_base`, never to `main_form` directly.
+const MF_NAME: u32 = 0x15E8;
+const MF_LEVEL: u32 = 0x163B;
+const MF_PLAYER_ITEM: u32 = 0x1788;
+
+/// Delphi `ShortString` holding a character name: length 2..=30, no control bytes.
+fn shortstr_plausible(raw: &[u8]) -> bool {
+    let Some(&len) = raw.first() else {
+        return false;
+    };
+    let len = len as usize;
+    (2..=30).contains(&len)
+        && raw.len() > len
+        && raw[1..=len].iter().all(|&b| b >= 0x20 && b != 0x7F)
+        && raw[1..=len].iter().any(|b| b.is_ascii_alphanumeric() || *b >= 0x80)
+}
+
 pub fn find_darkswords_pid() -> Option<u32> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -716,6 +736,9 @@ pub struct DarkSwordsReader {
     stats_cache: RefCell<Option<(std::time::Instant, Vec<FullStatEntry>)>>,
     slow_gen_counter: Cell<u64>,
     quest_cache: RefCell<HashMap<u32, (std::time::Instant, [u8; 0x5C], QuestInfo)>>,
+    /// Shift of the `TMainForm` player-data block vs. the `MF_*` baseline offsets,
+    /// found at runtime by `player_data_base` (survives game updates that add fields).
+    mf_delta: Cell<Option<i32>>,
 }
 
 #[derive(Clone, Default)]
@@ -771,13 +794,14 @@ impl DarkSwordsReader {
             stats_cache: RefCell::new(None),
             slow_gen_counter: Cell::new(0),
             quest_cache: RefCell::new(HashMap::new()),
+            mf_delta: Cell::new(None),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
             return Err("Attached to DarkSwords.exe, but TMainForm not found yet (game still loading?).".into());
         }
         // Seed chat log cursor to current tail so pre-existing history is not replayed as new drops
-        let _ = reader.poll_new_chat_loots();
+        let _ = reader.poll_new_chat_lines();
         Ok(reader)
     }
 
@@ -1151,11 +1175,75 @@ impl DarkSwordsReader {
         self.read_array::<8>(addr).map_or(0.0, f64::from_le_bytes)
     }
 
+    /// Base address of the `TMainForm` player-data block (name, stats, gold,
+    /// `TdsMainPlayerItem`), i.e. `main_form + delta` so that `base + MF_NAME` is the name.
+    ///
+    /// Game updates that add `TMainForm` fields shift this whole block (4.1.0.3 moved it
+    /// +0x14). Instead of hardcoding, the cached delta is re-checked every call and, when
+    /// the name slot no longer validates, the object is re-scanned for the block signature:
+    /// a printable name shortstring, a sane level at `MF_LEVEL`, and a `TdsMainPlayerItem`
+    /// pointer at `MF_PLAYER_ITEM` (same relative layout). Returns `None` when no character
+    /// is logged in (the delta is then found on a later poll).
+    fn player_data_base(&self, main_form: u32) -> Option<u32> {
+        if let Some(d) = self.mf_delta.get() {
+            let base = main_form.wrapping_add_signed(d);
+            if self.player_block_valid(base, false) {
+                return Some(base);
+            }
+        }
+        let vmt = self.read_u32(main_form);
+        let inst_size = self.read_u32(vmt.wrapping_sub(0x28)) as usize;
+        if !(0x800..=0x4000).contains(&inst_size) {
+            return None;
+        }
+        let blob = self.read_mem(main_form, inst_size);
+        if blob.len() < inst_size {
+            return None;
+        }
+        // Strong match (name + level + player item) first, then name + level only.
+        for strict in [true, false] {
+            for name_off in 0x400..inst_size.saturating_sub(MF_PLAYER_ITEM as usize - MF_NAME as usize + 4) {
+                if !shortstr_plausible(&blob[name_off..]) {
+                    continue;
+                }
+                let lvl_off = name_off + (MF_LEVEL - MF_NAME) as usize;
+                let Some(lvl) = blob.get(lvl_off..lvl_off + 4) else {
+                    continue;
+                };
+                if !(1..=5000).contains(&i32::from_le_bytes([lvl[0], lvl[1], lvl[2], lvl[3]])) {
+                    continue;
+                }
+                let d = name_off as i32 - MF_NAME as i32;
+                let base = main_form.wrapping_add_signed(d);
+                if self.player_block_valid(base, strict) {
+                    self.mf_delta.set(Some(d));
+                    return Some(base);
+                }
+            }
+        }
+        None
+    }
+
+    fn player_block_valid(&self, base: u32, require_item: bool) -> bool {
+        let name = self.read_mem(base + MF_NAME, 32);
+        if !shortstr_plausible(&name) {
+            return false;
+        }
+        let level = self.read_i32(base + MF_LEVEL);
+        if !(1..=5000).contains(&level) {
+            return false;
+        }
+        !require_item
+            || self.get_delphi_class(self.read_u32(base + MF_PLAYER_ITEM)).as_deref()
+                == Some("TdsMainPlayerItem")
+    }
+
     /// Read live active affects/buffs/potions/shields/triggers from
-    /// `TMainForm + 0x1774 (TdsMainPlayerItem) -> +0xF4 (TdsPlayerAffectList)`.
-    fn read_affects(&self, main_form: u32) -> Vec<ActiveAffect> {
+    /// `TMainForm + 0x1788 (TdsMainPlayerItem) -> +0xF4 (TdsPlayerAffectList)`.
+    /// `pd` is the calibrated player-data base from `player_data_base`.
+    fn read_affects(&self, pd: u32) -> Vec<ActiveAffect> {
         let mut out = Vec::new();
-        let mpi = self.read_u32(main_form + 0x1774);
+        let mpi = self.read_u32(pd + MF_PLAYER_ITEM);
         if mpi < 0x10000 {
             return out;
         }
@@ -1723,7 +1811,7 @@ impl DarkSwordsReader {
         }
 
         let raw = self.read_mem(flist, fcount * 4);
-        let mut raw_slots: Vec<(i32, i32, i32, i32, i32, usize)> = Vec::with_capacity(fcount);
+        let mut raw_slots: Vec<(u32, i32, i32, i32, i32, i32, usize)> = Vec::with_capacity(fcount);
         let mut missing: HashSet<(i32, i32)> = HashSet::new();
         let mut sig: u64 = 0xcbf29ce484222325;
         let mix = |h: &mut u64, v: u64| {
@@ -1779,7 +1867,7 @@ impl DarkSwordsReader {
                     ((item_id as u32 as u64) << 32) | (unique_id as u32 as u64),
                 );
                 mix(&mut sig, ((durability as u32 as u64) << 32) | (qty as u64));
-                raw_slots.push((x, y, item_id, unique_id, durability, qty));
+                raw_slots.push((p, x, y, item_id, unique_id, durability, qty));
             }
         }
 
@@ -1805,9 +1893,10 @@ impl DarkSwordsReader {
         let cache = self.gear_cache.borrow();
         let mut inv: Vec<InventoryItem> = raw_slots
             .into_iter()
-            .map(|(grid_x, grid_y, item_id, unique_id, durability, qty)| {
+            .map(|(slot_ptr, grid_x, grid_y, item_id, unique_id, durability, qty)| {
                 if let Some(meta) = cache.get(&(item_id, unique_id)) {
                     InventoryItem {
+                        slot_ptr,
                         grid_x,
                         grid_y,
                         item_id,
@@ -1825,6 +1914,7 @@ impl DarkSwordsReader {
                     }
                 } else {
                     InventoryItem {
+                        slot_ptr,
                         grid_x,
                         grid_y,
                         item_id,
@@ -1852,7 +1942,8 @@ impl DarkSwordsReader {
     ///
     /// On the first call after attach, seeds `last_chat_run_ptr` to the current tail and
     /// returns an empty list so old chat history is never replayed.
-    pub fn poll_new_chat_loots(&self) -> Vec<ChatLootEvent> {
+    /// Each run is one whole message without the timestamp (e.g. "You hit Hydra for 24736 HP.").
+    pub fn poll_new_chat_lines(&self) -> Vec<String> {
         let mut out = Vec::new();
         let Some(&main_form) = self.globals.get("TMainForm") else {
             return out;
@@ -1932,10 +2023,36 @@ impl DarkSwordsReader {
                 continue;
             }
             if let Some(line) = self.read_wstr(text_ptr) {
-                if let Some(ev) = parse_corpse_loot_line(&line) {
-                    out.push(ev);
-                }
+                out.push(line);
             }
+        }
+        out
+    }
+
+    /// Dev probe: dump the last `n` `TdsChatRun` entries of `TdsChatView` with their raw header
+    /// dwords (`+0x00..+0x20`), to learn the combat line format. Read-only.
+    pub fn chat_tail_debug(&self, n: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(&main_form) = self.globals.get("TMainForm") else {
+            out.push("TMainForm not found".into());
+            return out;
+        };
+        let chat_view = self.read_u32(main_form + 0x0888);
+        let runs_list = self.read_u32(chat_view + 0x218);
+        let flist = self.read_u32(runs_list + 4);
+        let fcount = self.read_u32(runs_list + 8) as usize;
+        if chat_view < 0x10000 || runs_list < 0x10000 || flist < 0x10000 || fcount > 4096 {
+            out.push(format!("chat view unavailable (view {chat_view:#x}, list {runs_list:#x}, count {fcount})"));
+            return out;
+        }
+        let raw = self.read_mem(flist, fcount * 4);
+        let count = raw.len() / 4;
+        for i in count.saturating_sub(n)..count {
+            let o = i * 4;
+            let p = u32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]);
+            let hdr: Vec<String> = (0..9u32).map(|k| format!("{:08x}", self.read_u32(p + k * 4))).collect();
+            let text = self.read_wstr(self.read_u32(p + 0x14)).unwrap_or_default();
+            out.push(format!("[{i}] {p:#010x} {} | {text}", hdr.join(" ")));
         }
         out
     }
@@ -2606,39 +2723,42 @@ impl DarkSwordsReader {
 
     pub fn snapshot(&self) -> Option<GameSnapshot> {
         let main_form = *self.globals.get("TMainForm")?;
-        let name = self.read_shortstr(main_form + 0x15D4, 52);
+        // Player-data block base, re-located at runtime (see `player_data_base`).
+        // `pd + MF_NAME` etc. equal the 4.1.0.3 offsets when the layout is unchanged.
+        let pd = self.player_data_base(main_form)?;
+        let name = self.read_shortstr(pd + MF_NAME, 52);
         if name.is_empty() {
             return None;
         }
 
-        let experience = self.read_i32(main_form + 0x160B);
-        let hp_total = self.read_i32(main_form + 0x160F);
-        let mp_total = self.read_i32(main_form + 0x1613);
+        let experience = self.read_i32(pd + 0x161F);
+        let hp_total = self.read_i32(pd + 0x1623);
+        let mp_total = self.read_i32(pd + 0x1627);
 
         // Base stats
-        let con_base = self.read_i32(main_form + 0x1617);
-        let str_base = self.read_i32(main_form + 0x161B);
-        let int_base = self.read_i32(main_form + 0x161F);
-        let dex_base = self.read_i32(main_form + 0x1623);
+        let con_base = self.read_i32(pd + 0x162B);
+        let str_base = self.read_i32(pd + 0x162F);
+        let int_base = self.read_i32(pd + 0x1633);
+        let dex_base = self.read_i32(pd + 0x1637);
 
-        let level = self.read_i32(main_form + 0x1627);
+        let level = self.read_i32(pd + 0x163B);
 
         // Guild bonuses
-        let con_guild = self.read_i32(main_form + 0x1643);
-        let str_guild = self.read_i32(main_form + 0x1647);
-        let dex_guild = self.read_i32(main_form + 0x164B);
-        let int_guild = self.read_i32(main_form + 0x164F);
-        let dam_guild = self.read_i32(main_form + 0x1653);
-        let chth_guild = self.read_i32(main_form + 0x165B);
-        let ac_guild = self.read_i32(main_form + 0x165F);
+        let con_guild = self.read_i32(pd + 0x1657);
+        let str_guild = self.read_i32(pd + 0x165B);
+        let dex_guild = self.read_i32(pd + 0x165F);
+        let int_guild = self.read_i32(pd + 0x1663);
+        let dam_guild = self.read_i32(pd + 0x1667);
+        let chth_guild = self.read_i32(pd + 0x166F);
+        let ac_guild = self.read_i32(pd + 0x1673);
 
         // Magic bonuses
-        let con_magic = self.read_i32(main_form + 0x1717);
-        let str_magic = self.read_i32(main_form + 0x171B);
-        let dex_magic = self.read_i32(main_form + 0x171F);
-        let int_magic = self.read_i32(main_form + 0x1723);
-        let mut gold = self.read_u64(main_form + 0x169F);
-        let mut bank_gold = self.read_u64(main_form + 0x16A7);
+        let con_magic = self.read_i32(pd + 0x172B);
+        let str_magic = self.read_i32(pd + 0x172F);
+        let dex_magic = self.read_i32(pd + 0x1733);
+        let int_magic = self.read_i32(pd + 0x1737);
+        let mut gold = self.read_u64(pd + 0x16B3);
+        let mut bank_gold = self.read_u64(pd + 0x16BB);
 
         // Currencies
         let mut currencies = Vec::new();
@@ -2901,7 +3021,7 @@ impl DarkSwordsReader {
             },
         );
 
-        let affects = self.read_affects(main_form);
+        let affects = self.read_affects(pd);
         // Grindstone toggle button (`E`) on TMainForm: TdsButton at [TMainForm + 0x744], down-state byte at +0x22A
         // (same layout as the AGR `W` toggle `dsButton18` at [TMainForm + 0x73C]).
         let grindstone_active = {
@@ -3182,3 +3302,309 @@ mod tests {
     }
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Inventory move / equip signals (TInventoryForm bag + equipment panels)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Which `TInventoryForm` container panel to address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvPanel {
+    /// Bag grid `[TInventoryForm + 0x2F8]`.
+    Bag,
+    /// Equipment / paperdoll panel `[TInventoryForm + 0x3AC]`.
+    Equip,
+}
+
+/// Equipment-panel slot origin `(x, y)` by canonical slot index (see `slot_name_and_order`).
+pub const EQUIP_SLOT_XY: [(i32, i32); 12] = [
+    (85, 9),    // Head
+    (10, 84),   // Neck
+    (160, 84),  // Cloak
+    (160, 159), // Armor
+    (10, 159),  // Gloves
+    (10, 384),  // Belt
+    (160, 384), // Legs
+    (85, 459),  // Boots
+    (10, 309),  // Main Hand
+    (160, 309), // Off Hand
+    (10, 234),  // Left Ring
+    (160, 234), // Right Ring
+];
+
+/// Bag grid geometry: cells are 75 px with a 6 px gap, first column at x = 14.
+pub const BAG_X0: i32 = 14;
+pub const BAG_STEP: i32 = 81;
+const SLOT_HALF: i32 = 37;
+
+const MK_LBUTTON: usize = 0x0001;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+
+/// Pack client coordinates into a mouse-message `lParam` (low word x, high word y).
+pub(crate) fn make_lparam(x: i32, y: i32) -> isize {
+    (((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as isize
+}
+
+impl DarkSwordsReader {
+    /// `(FHandle, panel_ptr)` of a `TInventoryForm` container panel.
+    fn inv_panel(&self, which: InvPanel) -> Option<(HWND, u32)> {
+        let inv_form = *self.globals.get("TInventoryForm")?;
+        let off = match which {
+            InvPanel::Bag => 0x2F8,
+            InvPanel::Equip => 0x3AC,
+        };
+        let panel = self.read_u32(inv_form + off);
+        if panel == 0 {
+            return None;
+        }
+        let hwnd = self.read_u32(panel + 0x180) as usize as HWND;
+        if hwnd.is_null() {
+            return None;
+        }
+        Some((hwnd, panel))
+    }
+
+    /// All slot pointers of a panel's `TdsList` (`+0x228`), in list order.
+    /// Both panels keep one fixed `TdsInventoryItem` per cell, empty cells included.
+    pub fn inv_panel_slots(&self, which: InvPanel) -> Vec<u32> {
+        let Some((_, panel)) = self.inv_panel(which) else {
+            return Vec::new();
+        };
+        let plist = self.read_u32(panel + 0x228);
+        if plist == 0 {
+            return Vec::new();
+        }
+        let flist = self.read_u32(plist + 4);
+        let fcount = self.read_u32(plist + 8) as usize;
+        if flist == 0 || fcount == 0 || fcount > 1000 {
+            return Vec::new();
+        }
+        self.read_mem(flist, fcount * 4)
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .filter(|&p| p != 0)
+            .collect()
+    }
+
+    /// Debug dump of a `TdsInventoryItem` geometry block (`+0x0C..+0x28`).
+    pub fn inv_slot_debug(&self, slot_ptr: u32) -> String {
+        let r = |o: u32| self.read_i32(slot_ptr + o);
+        format!(
+            "ptr={slot_ptr:#X} id={} info={:?} xywh=({},{},{},{}) rect=({},{},{},{})",
+            r(0x34),
+            self.read_wstr(self.read_u32(slot_ptr + 0x2C)).unwrap_or_default(),
+            r(0x0C),
+            r(0x10),
+            r(0x14),
+            r(0x18),
+            r(0x1C),
+            r(0x20),
+            r(0x24),
+            r(0x28),
+        )
+    }
+
+    /// Move a bag item to the bag cell whose center is `to` (bag-panel client pixels).
+    /// The game only moves into an empty cell; an occupied target is ignored in-game.
+    pub fn signal_move_bag_item(&self, slot_ptr: u32, to: (i32, i32)) -> Result<(), String> {
+        self.inv_drag(InvPanel::Bag, slot_ptr, InvPanel::Bag, to)
+    }
+
+    /// Equip a bag item by dropping it on canonical equipment slot `equip_idx` (0..12).
+    pub fn signal_equip_item(&self, slot_ptr: u32, equip_idx: usize) -> Result<(), String> {
+        let (x, y) = *EQUIP_SLOT_XY.get(equip_idx).ok_or("Unknown equipment slot")?;
+        self.inv_drag(InvPanel::Bag, slot_ptr, InvPanel::Equip, (x + SLOT_HALF, y + SLOT_HALF))
+    }
+
+    /// Unequip canonical equipment slot `equip_idx` by double-clicking it
+    /// (`WMLButtonDblClk` has no `GetCursorPos()` check). The item goes to the first free bag cell.
+    pub fn signal_unequip_item(&self, equip_idx: usize) -> Result<(), String> {
+        let (x, y) = *EQUIP_SLOT_XY.get(equip_idx).ok_or("Unknown equipment slot")?;
+        let (hwnd, _) = self.inv_panel(InvPanel::Equip).ok_or("Inventory not loaded in game")?;
+        let ok = unsafe {
+            PostMessageW(hwnd, WM_LBUTTONDBLCLK, 0, make_lparam(x + SLOT_HALF, y + SLOT_HALF))
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err("PostMessageW failed".into())
+        }
+    }
+
+    /// Drive the game's own VCL drag & drop for one inventory slot.
+    ///
+    /// - `TdsContainerPanel.MouseDown` requires `GetCursorPos() == lParam`, so the real cursor
+    ///   is parked on the source cell only for the synchronous `WM_LBUTTONDOWN`, then restored.
+    /// - Once the drag starts, VCL moves mouse capture to its hidden drag window; that window
+    ///   (found via `GetGUIThreadInfo().hwndCapture`) gets the `WM_MOUSEMOVE` / `WM_LBUTTONUP`
+    ///   steps, which take the position from `lParam` only (no cursor needed).
+    /// - The drop target is resolved from screen coordinates, so the in-game inventory window
+    ///   must be open and the drop point must not be covered by another window.
+    fn inv_drag(
+        &self,
+        from_panel: InvPanel,
+        slot_ptr: u32,
+        to_panel: InvPanel,
+        to: (i32, i32),
+    ) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+            GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+            WindowFromPoint, GA_ROOT, GUITHREADINFO, SMTO_ABORTIFHUNG,
+        };
+
+        let (hwnd, _) = self.inv_panel(from_panel).ok_or("Inventory not loaded in game")?;
+        if !self.inv_panel_slots(from_panel).contains(&slot_ptr) {
+            return Err("Item slot no longer exists in game".into());
+        }
+        let (to_hwnd, _) = self.inv_panel(to_panel).ok_or("Inventory not loaded in game")?;
+        let from = self.read_target_hit_center(slot_ptr);
+
+        unsafe {
+            // Drop point in source-panel client coordinates.
+            let mut dst = POINT { x: to.0, y: to.1 };
+            ClientToScreen(to_hwnd, &mut dst);
+            ScreenToClient(hwnd, &mut dst);
+            let to_src = (dst.x, dst.y);
+
+            // Synchronous with a timeout, so a modal game dialog cannot freeze the tracker.
+            let send = |target: HWND, msg: u32, wparam: usize, x: i32, y: i32| {
+                let mut pt = POINT { x, y };
+                ClientToScreen(hwnd, &mut pt);
+                ScreenToClient(target, &mut pt);
+                let mut res: usize = 0;
+                SendMessageTimeoutW(
+                    target,
+                    msg,
+                    wparam,
+                    make_lparam(pt.x, pt.y),
+                    SMTO_ABORTIFHUNG,
+                    250,
+                    &mut res,
+                );
+            };
+            let capture = || -> HWND {
+                let tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+                let mut gti: GUITHREADINFO = zeroed();
+                gti.cbSize = size_of::<GUITHREADINFO>() as u32;
+                if GetGUIThreadInfo(tid, &mut gti) != 0 && !gti.hwndCapture.is_null() {
+                    gti.hwndCapture
+                } else {
+                    hwnd
+                }
+            };
+
+            let mut saved = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut saved);
+
+            // VCL finds the drop target by screen position. If another window (the tracker)
+            // covers the source or drop point, raise the game's inventory window for the drag;
+            // otherwise leave focus alone.
+            let prev_fg = GetForegroundWindow();
+            let game_root = GetAncestor(hwnd, GA_ROOT);
+            let visible = |x: i32, y: i32| {
+                let mut pt = POINT { x, y };
+                ClientToScreen(hwnd, &mut pt);
+                GetAncestor(WindowFromPoint(pt), GA_ROOT) == game_root
+            };
+            let covered = !visible(from.0, from.1) || !visible(to_src.0, to_src.1);
+            let restore_fg = covered && prev_fg != game_root;
+            if restore_fg {
+                SetForegroundWindow(game_root);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            let finish = |ok: bool| -> Result<(), String> {
+                SetCursorPos(saved.x, saved.y);
+                if restore_fg && !prev_fg.is_null() {
+                    SetForegroundWindow(prev_fg);
+                }
+                if ok {
+                    Ok(())
+                } else {
+                    Err("Game did not start the drag (is the in-game Inventory window open?)".into())
+                }
+            };
+            let mut down = POINT { x: from.0, y: from.1 };
+            ClientToScreen(hwnd, &mut down);
+            let mut drop = POINT { x: to_src.0, y: to_src.1 };
+            ClientToScreen(hwnd, &mut drop);
+            let path = drag_path(from, to_src);
+
+            // The first press on an inactive game window is sometimes swallowed, so retry
+            // until VCL's drag window takes mouse capture (capture leaves the source panel).
+            for _attempt in 0..3 {
+                SetCursorPos(down.x, down.y);
+                send(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, from.0, from.1);
+                // Park the real cursor on the drop point until release: any real WM_MOUSEMOVE
+                // Windows queues for the capture window then agrees with our drop target.
+                SetCursorPos(drop.x, drop.y);
+
+                let mut dragging = false;
+                for &(x, y) in &path {
+                    send(capture(), WM_MOUSEMOVE, MK_LBUTTON, x, y);
+                    if capture() != hwnd {
+                        dragging = true;
+                    }
+                }
+                if dragging {
+                    send(capture(), WM_LBUTTONUP, 0, to_src.0, to_src.1);
+                    return finish(true);
+                }
+                // Release on the source so the panel is not left in a pressed state.
+                send(capture(), WM_LBUTTONUP, 0, from.0, from.1);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            finish(false)
+        }
+    }
+}
+
+/// Bag-panel client-pixel center of grid cell `(col, row)`; `y0` is the top of row 0.
+pub fn bag_cell_center(y0: i32, col: i32, row: i32) -> (i32, i32) {
+    (BAG_X0 + col * BAG_STEP + SLOT_HALF, y0 + row * BAG_STEP + SLOT_HALF)
+}
+
+/// Intermediate mouse-move points from `a` to `b` (exceeds VCL's 5 px drag threshold).
+fn drag_path(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
+    const STEPS: i32 = 8;
+    let mut out = Vec::with_capacity(STEPS as usize + 1);
+    out.push((a.0 + 6, a.1 + 6));
+    for i in 1..=STEPS {
+        out.push((a.0 + (b.0 - a.0) * i / STEPS, a.1 + (b.1 - a.1) * i / STEPS));
+    }
+    out
+}
+
+#[cfg(test)]
+mod inv_signal_tests {
+    use super::*;
+
+    #[test]
+    fn lparam_packs_negative_coords() {
+        assert_eq!(make_lparam(10, 20), (20 << 16 | 10) as isize);
+        assert_eq!(make_lparam(-1, 0) & 0xFFFF, 0xFFFF);
+    }
+
+    #[test]
+    fn drag_path_ends_at_target() {
+        let p = drag_path((10, 10), (200, 90));
+        assert_eq!(*p.last().unwrap(), (200, 90));
+    }
+
+    #[test]
+    fn equip_slot_table_matches_slot_names() {
+        for (i, &(x, y)) in EQUIP_SLOT_XY.iter().enumerate() {
+            assert_eq!(slot_name_and_order(x, y).0 as usize, i);
+        }
+    }
+
+    #[test]
+    fn bag_cell_center_hits_measured_slots() {
+        // Measured live: bag[12] rect (176,188)-(251,263), first row top y = 26.
+        assert_eq!(bag_cell_center(26, 2, 2), (213, 225));
+    }
+}

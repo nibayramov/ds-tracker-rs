@@ -171,17 +171,13 @@ fn render_damage_headline(ui: &mut Ui, tel: &StatsTelemetry) {
     let d = &tel.damage;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let label = if tel.special.is_dual_wield {
-            "END DMG / ROUND"
+        let label = if tel.damage.round_measured {
+            "DMG / ROUND (MEASURED)"
         } else {
-            "END DMG / HIT"
+            "END DMG / ROUND"
         };
         label_nowrap(ui, small(label, TEXT_DIM).strong());
-        let primary = if tel.special.is_dual_wield {
-            d.dual_wield_round_avg
-        } else {
-            d.normal_avg
-        };
+        let primary = d.dual_wield_round_avg;
         label_nowrap(
             ui,
             RichText::new(fmt_f(primary))
@@ -211,25 +207,30 @@ fn render_ehp_headline(ui: &mut Ui, tel: &StatsTelemetry) {
         label_nowrap(ui, small("EFFECTIVE HP POOL", TEXT_DIM).strong());
         label_nowrap(
             ui,
-            RichText::new(fmt_f(e.phys_ehp_evasive))
+            RichText::new(fmt_f(e.phys_ehp_guaranteed))
                 .monospace()
                 .size(24.0)
                 .strong()
                 .color(GREEN),
         )
         .on_hover_ui(|ui| { ui.label(format!(
-            "Guaranteed (Mitigation + Shield): {}\nWith AC/Tumble Evasion ({:.0}% Est.): {}",
+            "PvE physical: (HP + Shield) / (1 - Soaking){}: {}\n\
+             Monster hits always land, so AC adds nothing in PvE.\n\
+             PvP with AC dodge ({:.0}% vs equal CHTH, Est.): {}\n\
+             ABS also removes {} from every physical hit.",
+            if e.sanctuary_active { " x2 Sanctuary" } else { "" },
             fmt_f(e.phys_ehp_guaranteed),
-            e.evasion_est_pct,
-            fmt_f(e.phys_ehp_evasive)
+            e.pvp_dodge_pct,
+            fmt_f(e.phys_ehp_pvp),
+            e.abs_total
         )); });
         label_trunc(
             ui,
             mono(
                 format!(
-                    "{} guaranteed • {} raw",
-                    fmt_f(e.phys_ehp_guaranteed),
-                    format_num(e.raw_pool as u64)
+                    "PvE • {} raw • -{} / hit",
+                    format_num(e.raw_pool as u64),
+                    e.abs_total.max(0)
                 ),
                 TEXT_DIM,
             )
@@ -312,8 +313,8 @@ pub fn render_scenario_bar(
                 for (label, live, accent, tip) in [
                     ("Grindstone ×2", tel.grindstone_live, GOLD, "Grindstone / Catalyst active: doubles damage against monsters"),
                     ("Sanctuary −50%", tel.sanctuary_live, TEAL, "Sanctuary active: halves incoming damage (2× Effective HP)"),
-                    ("Shadowdance 2× AC", tel.shadowdance_live, VIOLET, "Elf racial active: doubles Armor Class (AC)"),
-                    ("Frenzy +25%", tel.frenzy_live, AMBER, "Frenzy active (already reflected in live stats)"),
+                    ("Shadowdance", tel.shadowdance_live, VIOLET, "Elf racial active (40 s): Backstab chance +5% per round, Suppression +300%"),
+                    ("Frenzy", tel.frenzy_live, AMBER, "Frenzy active (already reflected in live stats)"),
                 ] {
                     if live {
                         live_chip(ui, label, accent, tip);
@@ -386,9 +387,13 @@ pub fn render_damage_panel(ui: &mut Ui, tel: &StatsTelemetry) {
                 } else {
                     RED
                 },
+            )
+            .on_hover_text(
+                "Wiki AC vs CHTH curve: t = ln(AC / CHTH), z = -0.50 + 0.45t - 0.15t^2 + 0.22t^3,                  hit = 1 / (1 + e^z). Mob AC is unknown and estimated as 3 x target level.",
             );
             if d.phys_mult > 1.01 {
-                pill(ui, format!("{:.2}× Mult", d.phys_mult), GOLD);
+                pill(ui, format!("{:.2}× Mult", d.phys_mult), GOLD)
+                    .on_hover_text("Grindstone is on: physical damage x2 against monsters (PvE only).");
             }
         },
         |ui| {
@@ -396,10 +401,12 @@ pub fn render_damage_panel(ui: &mut Ui, tel: &StatsTelemetry) {
 
             // Normal Swing Range
             ui.horizontal(|ui| {
-                label_nowrap(ui, RichText::new("Physical Swing").strong().color(TEXT));
+                label_nowrap(ui, RichText::new("Physical Swing").strong().color(TEXT)).on_hover_text(
+                    "One normal weapon swing: MIN.DAM - MAX.DAM from the game's Stats window,                      doubled while Grindstone is on. Both weapons are already included.",
+                );
                 if d.inverted_raw {
-                    pill(ui, "Magic Buff Floor", GREEN).on_hover_ui(|ui| { ui.label(format!(
-                        "Raw TStatsForm shows MIN.DAM {} > MAX.DAM {} due to active magic buffs; normalized to {}–{}.",
+                    pill(ui, "MIN > MAX", AMBER).on_hover_ui(|ui| { ui.label(format!(
+                        "Raw stats read MIN.DAM {} > MAX.DAM {}; shown swapped as {}-{}.                          If the in-game Stats window shows different values, the MAX.DAM row is misread.",
                         d.raw_min_dam, d.raw_max_dam, fmt_f(d.normal_min), fmt_f(d.normal_max)
                     )); });
                 }
@@ -414,20 +421,36 @@ pub fn render_damage_panel(ui: &mut Ui, tel: &StatsTelemetry) {
                     );
                 });
             });
-            paint_range_bar(ui, d.normal_min, d.normal_max, d.normal_max.max(1.0), GOLD);
+            paint_range_bar(
+                ui,
+                d.normal_min,
+                d.normal_max,
+                d.normal_max.max(1.0),
+                GOLD,
+                Some((
+                    format!(
+                        "Guaranteed part: every swing deals at least {} (MIN.DAM{}).",
+                        fmt_f(d.normal_min),
+                        if d.phys_mult > 1.01 { " x Grindstone" } else { "" }
+                    ),
+                    format!(
+                        "Roll range: each swing rolls between {} and {} (avg {}).
+Massacre procs and riposte hits come on top.",
+                        fmt_f(d.normal_min),
+                        fmt_f(d.normal_max),
+                        fmt_f(d.normal_avg)
+                    ),
+                )),
+            );
 
             // Dual-Wield expected round
-            if sp.is_dual_wield {
+            {
                 metric_row(
                     ui,
-                    "Dual-Wield Round (Est.)",
-                    format!(
-                        "~{} / round  (+{:.0}% off-hand)",
-                        fmt_f(d.dual_wield_round_avg),
-                        d.dual_wield_offhand_factor * 100.0
-                    ),
+                    if d.round_measured { "Damage / Round (measured)" } else { "Damage / Round (Est.)" },
+                    format!("~{} / round", fmt_f(d.dual_wield_round_avg)),
                     AMBER,
-                    "Main-hand + off-hand swing scaled by Dual Weapon skill level.",
+                    "MIN/MAX.DAM already include the off-hand: the chat shows one hit per round.                      Measured value = all hit lines / rounds, so riposte and massacre are included.                      Without combat-log data it falls back to the swing average.",
                 );
             }
 
@@ -435,10 +458,16 @@ pub fn render_damage_panel(ui: &mut Ui, tel: &StatsTelemetry) {
             if d.has_backstab {
                 metric_row(
                     ui,
-                    &format!("Backstab Opener ({:.0}% Exact)", d.backstab_chance_pct),
-                    format!("{} – {} (Est.)", fmt_f(d.backstab_min), fmt_f(d.backstab_max)),
+                    &format!("Backstab Opener ({:.0}% base)", d.backstab_chance_pct),
+                    format!(
+                        "{} – {}  (avg {}, {})",
+                        fmt_f(d.backstab_min),
+                        fmt_f(d.backstab_max),
+                        fmt_f(d.backstab_avg),
+                        if d.backstab_measured { "measured" } else { "Est." }
+                    ),
                     RED,
-                    "Trigger chance = min(95%, 42 + DEX/2). Burst damage scaled by Backstab level.",
+                    "Fires at combat start with a main-hand dagger: 95% base, x2 vs a target that is not fighting, +5% per round during Shadowdance. Measured range uses non-kill stabs from the chat. The wiki formula (DAM x 1.8 + DEX/24 + DAM/100) is only a fallback: live stabs hit ~4-6x a swing.",
                 );
             }
 
@@ -511,20 +540,49 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
                 pill(ui, "Sanctuary 2×", TEAL);
             }
             pill(ui, format!("Mitig {:.0}%", e.phys_mitigation_pct), AMBER);
-            pill(ui, format!("Eva {:.0}% Est.", e.evasion_est_pct), GREEN);
+            pill(ui, format!("PvP Dodge {:.0}% Est.", e.pvp_dodge_pct), GREEN).on_hover_text(
+                "Monster physical hits always land; AC only dodges player hits.                  Estimated vs an opponent with your own CHTH (wiki AC vs CHTH curve).",
+            );
         },
         |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
 
             // Stacked eHP composition bar
-            let total = e.phys_ehp_evasive.max(1.0);
+            let total = e.phys_ehp_pvp.max(1.0);
             let hp_seg = (e.max_hp.max(0) as f32 / total).clamp(0.0, 1.0);
             let shield_seg = (e.heroic_shield.max(0) as f32 / total).clamp(0.0, 1.0 - hp_seg);
             let mitig_bonus = (e.phys_ehp_guaranteed - e.raw_pool as f32).max(0.0);
             let mitig_seg = (mitig_bonus / total).clamp(0.0, 1.0 - hp_seg - shield_seg);
             let eva_seg = (1.0 - hp_seg - shield_seg - mitig_seg).max(0.0);
 
-            paint_segmented_bar(
+            let tips = [
+                format!("HP: {}
+Your max health.", format_num(e.max_hp.max(0) as u64)),
+                format!(
+                    "Heroic Shield: {}
+Absorbs damage before HP. Recharges out of combat.",
+                    format_num(e.heroic_shield.max(0) as u64)
+                ),
+                format!(
+                    "Mitigation: +{}
+Extra HP worth from Soaking {}% (cap 60%){}.
+PvE eHP = (HP + Shield) / (1 - Soaking){} = {}",
+                    fmt_f(mitig_bonus),
+                    e.soaking_capped,
+                    if e.sanctuary_active { " and Sanctuary (x2)" } else { "" },
+                    if e.sanctuary_active { " x 2" } else { "" },
+                    fmt_f(e.phys_ehp_guaranteed)
+                ),
+                format!(
+                    "PvP dodge: +{}
+AC {} dodges {:.0}% of hits from a player with your CHTH (Est.).
+Monster hits always land, so this does not count in PvE.",
+                    fmt_f((e.phys_ehp_pvp - e.phys_ehp_guaranteed).max(0.0)),
+                    e.ac_base,
+                    e.pvp_dodge_pct
+                ),
+            ];
+            paint_segmented_bar_tips(
                 ui,
                 12.0,
                 &[
@@ -533,6 +591,7 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
                     (mitig_seg, AMBER),
                     (eva_seg, GREEN),
                 ],
+                &tips,
             );
 
             // Legend strip
@@ -549,12 +608,17 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
                 legend_dot(
                     ui,
                     AMBER,
-                    format!("Mitig +{} (ABS {}, Soak {}%)", fmt_f(mitig_bonus), e.abs_total, e.soaking_capped),
+                    format!(
+                        "Mitig +{} (Soak {}%{})",
+                        fmt_f(mitig_bonus),
+                        e.soaking_capped,
+                        if e.sanctuary_active { ", Sanctuary x2" } else { "" }
+                    ),
                 );
                 legend_dot(
                     ui,
                     GREEN,
-                    format!("Evasion +{} (AC {})", fmt_f((e.phys_ehp_evasive - e.phys_ehp_guaranteed).max(0.0)), e.ac_effective),
+                    format!("PvP dodge +{} (AC {})", fmt_f((e.phys_ehp_pvp - e.phys_ehp_guaranteed).max(0.0)), e.ac_base),
                 );
             });
 
@@ -562,7 +626,7 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
 
             // Elemental & Physical eHP breakdown rows
             let max_ehp = e
-                .phys_ehp_evasive
+                .phys_ehp_pvp
                 .max(e.fire_ehp)
                 .max(e.cold_ehp)
                 .max(e.light_ehp)
@@ -570,15 +634,23 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
 
             ehp_type_row(
                 ui,
-                "Physical (Guar.)",
+                "Physical (PvE)",
                 e.phys_ehp_guaranteed,
                 max_ehp,
-                format!("{:.0}% DR", e.phys_mitigation_pct),
+                format!("{:.0}% soak, -{} / hit", e.phys_mitigation_pct, e.abs_total.max(0)),
                 AMBER,
             );
             ehp_type_row(
                 ui,
-                "Fire eHP (Est.)",
+                "Physical (PvP Est.)",
+                e.phys_ehp_pvp,
+                max_ehp,
+                format!("{:.0}% dodge", e.pvp_dodge_pct),
+                GREEN,
+            );
+            ehp_type_row(
+                ui,
+                "Fire (PvP Est.)",
                 e.fire_ehp,
                 max_ehp,
                 format!("{} res ({:.0}%)", e.fire_res, e.fire_mit_pct),
@@ -586,7 +658,7 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
             );
             ehp_type_row(
                 ui,
-                "Cold eHP (Est.)",
+                "Cold (PvP Est.)",
                 e.cold_ehp,
                 max_ehp,
                 format!("{} res ({:.0}%)", e.cold_res, e.cold_mit_pct),
@@ -594,11 +666,21 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
             );
             ehp_type_row(
                 ui,
-                "Lightning eHP (Est.)",
+                "Lightning (PvP Est.)",
                 e.light_ehp,
                 max_ehp,
                 format!("{} res ({:.0}%)", e.light_res, e.light_mit_pct),
                 theme::stat_color("Lightning resist"),
+            );
+            ui.label(
+                small(
+                    format!(
+                        "Monster spells always land: PvE elemental eHP is {}. PvP rows assume a caster of the target level (CHTC ~{}), hit = CHTC / (CHTC + res), a miss still deals dmg x hit.",
+                        fmt_f(e.elem_ehp_pve),
+                        e.resist_ref_chtc
+                    ),
+                    TEXT_DIM,
+                ),
             );
 
             ui.separator();
@@ -616,6 +698,17 @@ pub fn render_ehp_panel(ui: &mut Ui, tel: &StatsTelemetry) {
                         format!("{}%", e.soaking_raw)
                     },
                     TEAL,
+                );
+                stat_tile(ui, "ABS / hit", format!("-{}", e.abs_total.max(0)), AMBER);
+                stat_tile(
+                    ui,
+                    "Tumble",
+                    if e.tumble_dodge_pct > 0.0 {
+                        format!("{:.0}% special dodge", e.tumble_dodge_pct)
+                    } else {
+                        "—".into()
+                    },
+                    GREEN,
                 );
                 stat_tile(
                     ui,
@@ -1024,14 +1117,21 @@ pub fn render_stat_matrix_panel(
 // ── Custom micro-visualizations ─────────────────────────────────────────────
 
 fn paint_segmented_bar(ui: &mut Ui, height: f32, segments: &[(f32, Color32)]) {
+    paint_segmented_bar_tips(ui, height, segments, &[]);
+}
+
+/// Segmented bar where hovering a segment shows `tips[i]` (empty tips: no tooltip).
+fn paint_segmented_bar_tips(ui: &mut Ui, height: f32, segments: &[(f32, Color32)], tips: &[String]) {
     let w = ui.available_width().max(40.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    let hover = resp.hover_pos();
+    let mut hovered_tip: Option<&String> = None;
     let p = ui.painter();
     let r = CornerRadius::same((height / 2.0).round() as u8);
     p.rect_filled(rect, r, SURFACE_HI);
 
     let mut x = rect.left();
-    for &(frac, col) in segments {
+    for (i, &(frac, col)) in segments.iter().enumerate() {
         if frac <= 0.001 {
             continue;
         }
@@ -1041,14 +1141,33 @@ fn paint_segmented_bar(ui: &mut Ui, height: f32, segments: &[(f32, Color32)]) {
         }
         let seg_rect = Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + seg_w, rect.bottom()));
         p.rect_filled(seg_rect, r, col);
+        if let (Some(h), Some(tip)) = (hover, tips.get(i)) {
+            if seg_rect.contains(h) && !tip.is_empty() {
+                hovered_tip = Some(tip);
+            }
+        }
         x += seg_w;
     }
     p.rect_stroke(rect, r, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+    if let Some(tip) = hovered_tip {
+        let tip = tip.clone();
+        resp.on_hover_ui_at_pointer(|ui| {
+            ui.label(tip);
+        });
+    }
 }
 
-fn paint_range_bar(ui: &mut Ui, min_v: f32, max_v: f32, scale_max: f32, color: Color32) {
+/// Range bar: dim part = 0..min, bright part = min..max. `tips` = (dim, bright) hover texts.
+fn paint_range_bar(
+    ui: &mut Ui,
+    min_v: f32,
+    max_v: f32,
+    scale_max: f32,
+    color: Color32,
+    tips: Option<(String, String)>,
+) {
     let w = ui.available_width().max(40.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 8.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 8.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(4), SURFACE_HI);
     let hi = (max_v / scale_max.max(1.0)).clamp(0.0, 1.0);
@@ -1060,6 +1179,12 @@ fn paint_range_bar(ui: &mut Ui, min_v: f32, max_v: f32, scale_max: f32, color: C
         egui::pos2(rect.left() + w * hi, rect.bottom()),
     );
     p.rect_filled(span_rect, CornerRadius::same(4), color);
+    if let (Some(h), Some((base_tip, span_tip))) = (resp.hover_pos(), tips) {
+        let tip = if h.x < span_rect.left() { base_tip } else { span_tip };
+        resp.on_hover_ui_at_pointer(|ui| {
+            ui.label(tip);
+        });
+    }
 }
 
 fn paint_source_mix_bar(ui: &mut Ui, r: &StatRow) {
@@ -1140,4 +1265,122 @@ fn legend_dot(ui: &mut Ui, color: Color32, text: String) {
         rect.center().y - galley.size().y * 0.5,
     );
     p.galley(text_pos, galley, TEXT_DIM);
+}
+
+/// 8. Combat Log: numbers measured from the live chat log, next to the formula estimates.
+/// Returns true when the user asks to reset the session.
+pub fn render_combat_log_panel(
+    ui: &mut Ui,
+    log: &crate::combat_log::CombatLog,
+    tel: &StatsTelemetry,
+) -> bool {
+    let mut reset = false;
+    let d = &tel.damage;
+    card_titled(
+        ui,
+        "Combat Log (measured)",
+        |ui| {
+            if !log.is_empty() && ghost_button(ui, "Reset", TEXT_DIM).clicked() {
+                reset = true;
+            }
+            if !log.is_empty() {
+                pill(ui, format!("{} kills", log.kills), GOLD);
+            }
+        },
+        |ui| {
+            if log.is_empty() {
+                label_trunc(ui, small("Fight a mob: hits, Backstab and procs are read from the game chat.", TEXT_DIM));
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 8.0;
+
+            metric_row(
+                ui,
+                &format!("Hits ({})", log.hits.n),
+                format!(
+                    "{} – {}  (avg {})",
+                    format_num(log.hits.min),
+                    format_num(log.hits.max),
+                    fmt_f(log.hits.avg())
+                ),
+                GOLD,
+                &format!(
+                    "Normal swings seen in chat. Stats estimate: {} – {} (avg {}). \
+                     The game's MIN.DAM / MAX.DAM are the swing range before procs.",
+                    fmt_f(d.normal_min),
+                    fmt_f(d.normal_max),
+                    fmt_f(d.normal_avg)
+                ),
+            );
+            if log.backstabs.n + log.backstab_fails > 0 {
+                metric_row(
+                    ui,
+                    &format!(
+                        "Backstab ({}/{}, {:.0}%)",
+                        log.backstabs.n,
+                        log.backstabs.n + log.backstab_fails,
+                        log.backstab_rate_pct()
+                    ),
+                    format!("avg {}  max {}", fmt_f(log.backstabs.avg()), format_num(log.backstabs.max)),
+                    RED,
+                    &format!(
+                        "Wiki estimate: {:.0}% chance, {} – {}. Kill-stabs only deal the mob's remaining HP, so they pull the average down.",
+                        d.backstab_chance_pct,
+                        fmt_f(d.backstab_min),
+                        fmt_f(d.backstab_max)
+                    ),
+                );
+            }
+            if log.bleeds.n > 0 {
+                metric_row(
+                    ui,
+                    &format!("Bleeding ({} ticks)", log.bleeds.n),
+                    format!("avg {}  total {}", fmt_f(log.bleeds.avg()), format_num(log.bleeds.sum)),
+                    PINK,
+                    "Open Wounds bleed ticks; damage depends on the mob's current HP.",
+                );
+            }
+            metric_row(
+                ui,
+                "Damage taken",
+                if log.taken.n > 0 {
+                    format!("avg {}  max {}", fmt_f(log.taken.avg()), format_num(log.taken.max))
+                } else {
+                    "—".into()
+                },
+                AMBER,
+                &format!(
+                    "Mob hits after shields and mitigation. Mob landed {:.0}% of {} attacks.",
+                    log.mob_hit_rate_pct(),
+                    log.mob_attacks()
+                ),
+            );
+
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(16.0, 6.0);
+                stat_tile(ui, "DPS", fmt_f(log.dps()), GOLD);
+                stat_tile(ui, "Exp / hour", fmt_f(log.exp_per_hour()), GREEN);
+                stat_tile(ui, "Hit rate", format!("{:.0}%", log.hit_rate_pct()), GOLD);
+                stat_tile(ui, "Wound / hit", format!("{:.0}%", log.wound_rate_pct()), PINK);
+                stat_tile(ui, "Massacre / hit", format!("{:.0}%", log.massacre_rate_pct()), RED);
+                stat_tile(ui, "Parry", format!("{:.0}%", log.parry_rate_pct()), TEAL);
+                stat_tile(ui, "Riposte", format!("{:.0}%", log.riposte_rate_pct()), TEAL);
+                stat_tile(ui, "Tumbles", log.tumbles.to_string(), GREEN);
+                stat_tile(ui, "Vampire", format_num(log.vampire), RED);
+                stat_tile(ui, "Mana steal", format_num(log.mana_steal), BLUE);
+                stat_tile(ui, "Reflected", format_num(log.reflected), PINK);
+                stat_tile(ui, "Shield breaks", log.shield_breaks.to_string(), TEAL);
+            });
+
+            egui::CollapsingHeader::new(small("Recent combat lines", TEXT_DIM))
+                .id_salt("combat_log_recent")
+                .show(ui, |ui| {
+                    for l in log.recent.iter().rev().take(20) {
+                        label_trunc(ui, mono(l, TEXT_DIM).size(11.0));
+                    }
+                });
+        },
+    );
+    reset
 }

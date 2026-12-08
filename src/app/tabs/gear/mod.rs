@@ -11,6 +11,7 @@ mod inventory;
 mod model;
 mod options_ui;
 mod paperdoll;
+mod dnd;
 mod prefs;
 mod tooltip;
 
@@ -413,6 +414,8 @@ impl TrackerApp {
                     }
                 });
         }
+        let ctx = ui.ctx().clone();
+        self.paint_inv_drag_ghost(&ctx);
     }
 }
 
