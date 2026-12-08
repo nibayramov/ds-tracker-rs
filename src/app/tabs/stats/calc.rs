@@ -14,10 +14,6 @@ use crate::skills_db;
 /// Interactive "What-If" scenario toggles on the Stats page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatsScenario {
-    pub grindstone_2x: bool,
-    pub sanctuary_50: bool,
-    pub shadowdance_2x_ac: bool,
-    pub frenzy_on: bool,
     pub target_level: i32,
     pub target_level_custom: bool,
 }
@@ -25,10 +21,6 @@ pub struct StatsScenario {
 impl Default for StatsScenario {
     fn default() -> Self {
         Self {
-            grindstone_2x: false,
-            sanctuary_50: false,
-            shadowdance_2x_ac: false,
-            frenzy_on: false,
             target_level: 0,
             target_level_custom: false,
         }
@@ -350,12 +342,11 @@ pub fn compute_telemetry(
     let sanctuary_live = has_affect_matching(&snap.affects, &["sanctuary"]);
     let shadowdance_live = has_affect_matching(&snap.affects, &["shadowdance"]);
     let frenzy_live = has_affect_matching(&snap.affects, &["frenzy"]);
-    let grindstone_live = has_affect_matching(&snap.affects, &["grindstone", "catalyst"]);
+    let grindstone_live = snap.grindstone_active;
 
-    let sanctuary_on = sanctuary_live || scenario.sanctuary_50;
-    let shadowdance_on = shadowdance_live || scenario.shadowdance_2x_ac;
-    let frenzy_on = frenzy_live || scenario.frenzy_on;
-    let grindstone_on = grindstone_live || scenario.grindstone_2x;
+    let sanctuary_on = sanctuary_live;
+    let shadowdance_on = shadowdance_live;
+    let grindstone_on = grindstone_live;
 
     // ── Damage Report ──
     let raw_min = stat_total(snap, "MIN.DAM");
@@ -371,10 +362,6 @@ pub fn compute_telemetry(
     let mut phys_mult = 1.0f32;
     if grindstone_on {
         phys_mult *= 2.0;
-    }
-    if frenzy_on && !frenzy_live {
-        // Only apply simulated Frenzy bonus if not already reflected in live TStatsForm magic column
-        phys_mult *= 1.25;
     }
     let magic_mult = if grindstone_on { 2.0 } else { 1.0 };
 
@@ -769,27 +756,34 @@ mod tests {
     #[test]
     fn handles_inverted_min_max_and_grindstone() {
         let snap = sample_snap();
-        let mut sc = StatsScenario::default();
+        let sc = StatsScenario::default();
         let t1 = compute_telemetry(&snap, &[], &sc);
         assert!(t1.damage.inverted_raw);
         assert_eq!(t1.damage.normal_min, 5202.0);
         assert_eq!(t1.damage.normal_max, 5687.0);
 
-        sc.grindstone_2x = true;
-        let t2 = compute_telemetry(&snap, &[], &sc);
+        let mut snap2 = snap.clone();
+        snap2.grindstone_active = true;
+        let t2 = compute_telemetry(&snap2, &[], &sc);
         assert!((t2.damage.normal_avg - t1.damage.normal_avg * 2.0).abs() < 0.1);
     }
 
     #[test]
     fn ehp_includes_heroic_shield_and_sanctuary() {
         let snap = sample_snap();
-        let mut sc = StatsScenario::default();
+        let sc = StatsScenario::default();
         let t1 = compute_telemetry(&snap, &[], &sc);
         assert_eq!(t1.ehp.heroic_shield, 3768);
         assert_eq!(t1.ehp.raw_pool, 1724 + 3768);
 
-        sc.sanctuary_50 = true;
-        let t2 = compute_telemetry(&snap, &[], &sc);
+        let mut snap2 = snap.clone();
+        snap2.affects.push(ActiveAffect {
+            name: "Sanctuary".into(),
+            value: None,
+            remaining_secs: 60,
+            is_toggle: false,
+        });
+        let t2 = compute_telemetry(&snap2, &[], &sc);
         assert!((t2.ehp.phys_ehp_guaranteed - t1.ehp.phys_ehp_guaranteed * 2.0).abs() < 1.0);
     }
 

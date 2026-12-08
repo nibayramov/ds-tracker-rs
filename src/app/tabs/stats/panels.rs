@@ -309,38 +309,16 @@ pub fn render_scenario_bar(
                         .color(TEXT_DIM),
                 );
 
-                scenario_chip(
-                    ui,
-                    "Grindstone ×2",
-                    &mut scenario.grindstone_2x,
-                    tel.grindstone_live,
-                    GOLD,
-                    "PvE Grindstone / Catalyst: doubles damage against monsters",
-                );
-                scenario_chip(
-                    ui,
-                    "Sanctuary −50%",
-                    &mut scenario.sanctuary_50,
-                    tel.sanctuary_live,
-                    TEAL,
-                    "Sanctuary halves incoming damage (2× Effective HP)",
-                );
-                scenario_chip(
-                    ui,
-                    "Shadowdance 2× AC",
-                    &mut scenario.shadowdance_2x_ac,
-                    tel.shadowdance_live,
-                    VIOLET,
-                    "Elf racial: doubles Armor Class (AC) while active",
-                );
-                scenario_chip(
-                    ui,
-                    "Frenzy +25%",
-                    &mut scenario.frenzy_on,
-                    tel.frenzy_live,
-                    AMBER,
-                    "Simulated Frenzy physical damage boost (Est.)",
-                );
+                for (label, live, accent, tip) in [
+                    ("Grindstone ×2", tel.grindstone_live, GOLD, "Grindstone / Catalyst active: doubles damage against monsters"),
+                    ("Sanctuary −50%", tel.sanctuary_live, TEAL, "Sanctuary active: halves incoming damage (2× Effective HP)"),
+                    ("Shadowdance 2× AC", tel.shadowdance_live, VIOLET, "Elf racial active: doubles Armor Class (AC)"),
+                    ("Frenzy +25%", tel.frenzy_live, AMBER, "Frenzy active (already reflected in live stats)"),
+                ] {
+                    if live {
+                        live_chip(ui, label, accent, tip);
+                    }
+                }
 
                 ui.separator();
 
@@ -372,38 +350,21 @@ pub fn render_scenario_bar(
         });
 }
 
-fn scenario_chip(
-    ui: &mut Ui,
-    label: &str,
-    flag: &mut bool,
-    live: bool,
-    accent: Color32,
-    tip: &str,
-) {
-    let active = *flag || live;
-    let fill = if active { tint(accent, 0.22) } else { SURFACE_HI };
-    let stroke = Stroke::new(1.0_f32, if active { accent } else { BORDER });
-    let fg = if active { accent } else { TEXT_DIM };
-    let text = if live {
-        format!("{} {label} (Live)", icons::CHECK_CIRCLE)
-    } else if *flag {
-        format!("{} {label}", icons::CHECK)
-    } else {
-        label.to_string()
-    };
-    let resp = ui
-        .add(
-            egui::Button::new(RichText::new(text).size(11.5).strong().color(fg))
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(CornerRadius::same(12))
-                .min_size(Vec2::new(0.0, 22.0)),
+fn live_chip(ui: &mut Ui, label: &str, accent: Color32, tip: &str) {
+    ui.add(
+        egui::Button::new(
+            RichText::new(format!("{} {label} (Live)", icons::CHECK_CIRCLE))
+                .size(11.5)
+                .strong()
+                .color(accent),
         )
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tip);
-    if resp.clicked() && !live {
-        *flag = !*flag;
-    }
+        .fill(tint(accent, 0.22))
+        .stroke(Stroke::new(1.0_f32, accent))
+        .corner_radius(CornerRadius::same(12))
+        .min_size(Vec2::new(0.0, 22.0))
+        .sense(egui::Sense::hover()),
+    )
+    .on_hover_text(tip);
 }
 
 /// 3. End Damage & Offense Panel.

@@ -579,6 +579,8 @@ pub struct GameSnapshot {
     pub stats: StatsInfo,
     pub vitals: VitalsInfo,
     pub affects: Vec<ActiveAffect>,
+    /// Grindstone / Catalyst PvE toggle (`[[TMainForm + 0x744] + 0x22A] != 0`, the `E` toggle button); not listed in the affect list.
+    pub grindstone_active: bool,
     pub guilds: std::sync::Arc<Vec<GuildInfo>>,
     pub guild_tree: std::sync::Arc<Vec<GuildTreeNode>>,
     pub skills: std::sync::Arc<Vec<SkillInfo>>,
@@ -2891,6 +2893,12 @@ impl DarkSwordsReader {
             currencies,
             location,
             active_path,
+        // Grindstone toggle button (`E`) on TMainForm: TdsButton at [TMainForm + 0x744], down-state byte at +0x22A
+        // (same layout as the AGR `W` toggle `dsButton18` at [TMainForm + 0x73C]).
+        let grindstone_active = {
+            let btn = self.read_u32(main_form + 0x744);
+            btn >= 0x10000 && self.read_mem(btn + 0x22A, 1).first().is_some_and(|&b| b != 0)
+        };
             stats: StatsInfo {
                 con: con_row,
                 str_stat: str_row,
@@ -2917,6 +2925,7 @@ impl DarkSwordsReader {
             targets,
             ground_items,
             dblclick_attack_blocked,
+            grindstone_active,
         })
     }
 }

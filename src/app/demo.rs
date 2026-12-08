@@ -121,6 +121,7 @@ pub fn install(app: &mut TrackerApp) {
             exp_cur: 1_284_530,
             exp_max: 1_500_000,
         },
+        grindstone_active: true,
         affects: vec![
             ActiveAffect {
                 name: "Frenzy".into(),
