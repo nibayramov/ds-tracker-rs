@@ -364,14 +364,41 @@ impl PriceDb {
     }
 
     pub fn clear_buys_for_item(&mut self, item_id: i32) {
+        self.clear_buys_for_item_deferred(item_id);
+        self.rebuild_market_index();
+    }
+
+    /// Like `clear_buys_for_item` but leaves the market index stale; call `refresh_index` after a batch.
+    pub fn clear_buys_for_item_deferred(&mut self, item_id: i32) {
         self.entries.retain(|_, e| {
             !(e.item_id == item_id && e.side.eq_ignore_ascii_case("Buy"))
         });
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn refresh_index(&mut self) {
         self.rebuild_market_index();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn ingest_web_listing(
+        &mut self,
+        item_id: i32,
+        item_name: &str,
+        shop_name: &str,
+        town: &str,
+        location_id: i32,
+        price: u64,
+        qty: i32,
+        side: &str,
+    ) {
+        self.ingest_web_listing_deferred(item_id, item_name, shop_name, town, location_id, price, qty, side);
+        self.rebuild_market_index();
+    }
+
+    /// Like `ingest_web_listing` but leaves the market index stale; call `refresh_index` after a batch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_web_listing_deferred(
         &mut self,
         item_id: i32,
         item_name: &str,
@@ -407,7 +434,6 @@ impl PriceDb {
             self.merge_shop_branches(shop_name, &[(town.to_string(), location_id)]);
         }
         self.revision = self.revision.wrapping_add(1);
-        self.rebuild_market_index();
     }
 
     /// Return all known `(town, location_id)` branches for a shop (case-insensitive).

@@ -1006,22 +1006,24 @@ impl TrackerApp {
 
     pub(crate) fn poll_bag_market_sync(&mut self) {
         let mut finished = false;
+        let mut got_any = false;
         let mut updated = 0usize;
         if let Some(ref rx) = self.bag_sync_rx {
             loop {
                 match rx.try_recv() {
                     Ok((iid, name, buyers)) => {
                         self.bag_sync_done += 1;
+                        got_any = true;
                         // A failed request must not wipe stored buy orders.
                         let Some(buyers) = buyers else { continue };
-                        self.price_db.clear_buys_for_item(iid);
+                        self.price_db.clear_buys_for_item_deferred(iid);
                         for w in buyers {
                             if !w.shop_name.is_empty() && !w.branches.is_empty() {
                                 self.price_db.merge_shop_branches(&w.shop_name, &w.branches);
                             }
                             let loc_id = Self::parse_loc_id(&w.loc_code);
                             if w.buy_price > 0 {
-                                self.price_db.ingest_web_listing(
+                                self.price_db.ingest_web_listing_deferred(
                                     iid,
                                     &name,
                                     &w.shop_name,
@@ -1042,6 +1044,9 @@ impl TrackerApp {
                     }
                 }
             }
+        }
+        if got_any {
+            self.price_db.refresh_index();
         }
         if updated > 0 {
             self.bag_sync_found += updated;
