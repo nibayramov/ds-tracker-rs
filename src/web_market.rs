@@ -42,7 +42,7 @@ pub(crate) fn url_encode(s: &str) -> String {
     out
 }
 
-fn decode_html(s: &str) -> String {
+pub(crate) fn decode_html(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#039;", "'")
@@ -62,7 +62,7 @@ fn extract_attr(fragment: &str, attr: &str) -> Option<String> {
     Some(decode_html(&rest[..end]))
 }
 
-fn strip_tags(s: &str) -> String {
+pub(crate) fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
     for ch in s.chars() {

@@ -397,31 +397,7 @@ impl BestiaryDb {
 
 // ── HTML Parsing (`darkswords.net/library/npc`) ────────────────────────────
 
-fn decode_html(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
-        .trim()
-        .to_string()
-}
-
-fn strip_tags(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for ch in s.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    decode_html(&out)
-}
+use crate::web_market::{decode_html, strip_tags};
 
 fn extract_int_after(haystack: &str, needle: &str) -> Option<i32> {
     let pos = haystack.find(needle)? + needle.len();
