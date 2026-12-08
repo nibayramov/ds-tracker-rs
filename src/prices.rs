@@ -92,6 +92,7 @@ pub struct PriceDb {
     revision: u64,
     unique_items_cache: std::cell::Cell<(u64, usize)>,
     saved_revision: std::cell::Cell<u64>,
+    summary_cache: std::cell::RefCell<(u64, HashMap<i32, Option<ItemMarketSummary>>)>,
 }
 
 fn now_secs() -> u64 {
@@ -140,6 +141,7 @@ impl PriceDb {
             revision: 0,
             unique_items_cache: std::cell::Cell::new((u64::MAX, 0)),
             saved_revision: std::cell::Cell::new(0),
+            summary_cache: std::cell::RefCell::new((u64::MAX, HashMap::new())),
         };
 
         price_db.db.with_conn(|conn| {
@@ -862,6 +864,20 @@ impl PriceDb {
 
     /// Logically separated Sell/Buy summary for a single item.
     pub fn item_market_summary(&self, item_id: i32) -> Option<ItemMarketSummary> {
+        let mut cache = self.summary_cache.borrow_mut();
+        if cache.0 != self.revision {
+            cache.0 = self.revision;
+            cache.1.clear();
+        }
+        if let Some(hit) = cache.1.get(&item_id) {
+            return hit.clone();
+        }
+        let res = self.compute_item_market_summary(item_id);
+        cache.1.insert(item_id, res.clone());
+        res
+    }
+
+    fn compute_item_market_summary(&self, item_id: i32) -> Option<ItemMarketSummary> {
         let list: Vec<PriceEntry> = self
             .entries
             .values()
