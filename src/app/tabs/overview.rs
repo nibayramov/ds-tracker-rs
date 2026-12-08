@@ -173,7 +173,7 @@ impl TrackerApp {
         } else {
             snap.location.location_name.as_str()
         };
-        let cur_territory = self.world_cache.get_territory(cur_territory_key).cloned();
+        let cur_territory = self.world_cache.get_territory_rc(cur_territory_key);
 
         self.overview_ui.refresh_caches(
             &self.session,
@@ -241,7 +241,7 @@ impl TrackerApp {
                                         render_location_card(
                                             ui,
                                             snap,
-                                            cur_territory.as_ref(),
+                                            cur_territory.as_deref(),
                                             &mut self.overview_ui,
                                             wide,
                                             &mut self.pending,
@@ -284,7 +284,7 @@ impl TrackerApp {
                             render_location_card(
                                 ui,
                                 snap,
-                                cur_territory.as_ref(),
+                                cur_territory.as_deref(),
                                 &mut self.overview_ui,
                                 wide,
                                 &mut self.pending,

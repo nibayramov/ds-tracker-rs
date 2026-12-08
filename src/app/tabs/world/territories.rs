@@ -338,7 +338,7 @@ impl TrackerApp {
         });
 
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            self.world_selected_territory = Some(grp.name);
+            self.world_selected_territory = Some(grp.name.clone());
             if compact_mode {
                 self.world_compact_detail = true;
             }

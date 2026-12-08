@@ -165,7 +165,7 @@ pub struct WorldIndexCache {
     sig: (u64, u64, usize),
     pub mobs: Vec<UnifiedMob>,
     pub mob_by_key: HashMap<String, usize>,
-    pub territories: Vec<UnifiedTerritory>,
+    pub territories: Vec<std::rc::Rc<UnifiedTerritory>>,
     pub territory_by_name: HashMap<String, usize>,
     pub drops: Vec<UnifiedDrop>,
     pub drops_by_item: HashMap<i32, Vec<usize>>,
@@ -707,7 +707,7 @@ impl WorldIndexCache {
 
             let tidx = self.territories.len();
             self.territory_by_name.insert(grp.name.to_lowercase(), tidx);
-            self.territories.push(grp);
+            self.territories.push(std::rc::Rc::new(grp));
         }
     }
 
@@ -721,9 +721,17 @@ impl WorldIndexCache {
             })
     }
 
+    pub fn get_territory_rc(&self, name: &str) -> Option<std::rc::Rc<UnifiedTerritory>> {
+        self.territory_by_name
+            .get(&name.trim().to_lowercase())
+            .and_then(|&i| self.territories.get(i))
+            .cloned()
+    }
+
     pub fn get_territory(&self, name: &str) -> Option<&UnifiedTerritory> {
         self.territory_by_name
             .get(&name.trim().to_lowercase())
             .and_then(|&i| self.territories.get(i))
+            .map(|r| &**r)
     }
 }
