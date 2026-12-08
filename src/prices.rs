@@ -91,6 +91,7 @@ pub struct PriceDb {
     shop_branches: HashMap<String, Vec<(String, i32)>>,
     revision: u64,
     unique_items_cache: std::cell::Cell<(u64, usize)>,
+    saved_revision: std::cell::Cell<u64>,
 }
 
 fn now_secs() -> u64 {
@@ -138,6 +139,7 @@ impl PriceDb {
             shop_branches: HashMap::new(),
             revision: 0,
             unique_items_cache: std::cell::Cell::new((u64::MAX, 0)),
+            saved_revision: std::cell::Cell::new(0),
         };
 
         price_db.db.with_conn(|conn| {
@@ -204,6 +206,10 @@ impl PriceDb {
     }
 
     pub fn save(&self) {
+        if self.saved_revision.get() == self.revision {
+            return;
+        }
+        self.saved_revision.set(self.revision);
         self.db.with_conn(|conn| {
             let Ok(tx) = conn.transaction() else {
                 return;
