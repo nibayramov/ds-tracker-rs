@@ -490,7 +490,18 @@ impl eframe::App for TrackerApp {
         self.mob_avatars.poll(ctx);
         self.register_live_mob_portraits(ctx);
         self.register_live_ground_images(ctx);
-        let repaint_ms = if self.demo { 1000 } else { effective_poll_ms };
+        let idle = !ctx.input(|i| i.focused)
+            && !self.auto_num0
+            && !self.auto_collect
+            && !self.numpad_enabled
+            && !self.auto_stairs;
+        let repaint_ms = if self.demo {
+            1000
+        } else if idle {
+            effective_poll_ms.max(250)
+        } else {
+            effective_poll_ms
+        };
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 
         self.handle_shortcuts(ctx);

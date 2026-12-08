@@ -779,6 +779,15 @@ pub struct DarkSwordsReader {
     last_inv_sig: RefCell<u64>,
     chat_seeded: Cell<bool>,
     last_chat_run_ptr: Cell<u32>,
+    slow_cache: RefCell<Option<(std::time::Instant, SlowData)>>,
+}
+
+#[derive(Clone, Default)]
+struct SlowData {
+    guilds: Vec<GuildInfo>,
+    guild_tree: Vec<GuildTreeNode>,
+    skills: Vec<SkillInfo>,
+    spells: Vec<SkillInfo>,
 }
 
 impl Drop for DarkSwordsReader {
@@ -820,6 +829,7 @@ impl DarkSwordsReader {
             last_inv_sig: RefCell::new(0),
             chat_seeded: Cell::new(false),
             last_chat_run_ptr: Cell::new(0),
+            slow_cache: RefCell::new(None),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
@@ -2490,6 +2500,113 @@ impl DarkSwordsReader {
         gear
     }
 
+    /// Rarely-changing data (guild tree, skills, spells). Re-read at most every 2 s.
+    fn read_slow(&self) -> SlowData {
+        if let Some((t, d)) = &*self.slow_cache.borrow() {
+            if t.elapsed() < std::time::Duration::from_secs(2) {
+                return d.clone();
+            }
+        }
+        // Learned Guilds + full TGuildTreeForm hierarchy
+        let mut guilds = Vec::new();
+        let mut guild_tree = Vec::new();
+        if let Some(&guild_form) = self.globals.get("TGuildTreeForm") {
+            let id_list = self.read_u32(guild_form + 0x330);
+            if id_list != 0 {
+                let flist = self.read_u32(id_list + 4);
+                let fcount = self.read_u32(id_list + 8) as usize;
+                if fcount > 0 && fcount < 250 {
+                    let raw = self.read_mem(flist, fcount * 4);
+                    let mut ptrs = Vec::with_capacity(fcount);
+                    let mut ptr_to_id: HashMap<u32, i32> = HashMap::with_capacity(fcount);
+                    for chunk in raw.chunks_exact(4) {
+                        let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        if p != 0 {
+                            let gid = self.read_i32(p + 0x04);
+                            ptrs.push((p, gid));
+                            ptr_to_id.insert(p, gid);
+                        }
+                    }
+
+                    for (p, gid) in ptrs {
+                        let glvl = self.read_i32(p + 0x4C);
+                        let gname = match self.read_wstr(self.read_u32(p + 0x54)) {
+                            Some(n) if !n.trim().is_empty() => n,
+                            _ => continue,
+                        };
+                        if glvl > 0 && glvl <= 30 {
+                            guilds.push(GuildInfo {
+                                name: gname.clone(),
+                                level: glvl,
+                            });
+                        }
+                        if gname.eq_ignore_ascii_case("DISABLED") {
+                            continue;
+                        }
+                        let flags = self.read_u32(p + 0x0C);
+                        let descs_loaded = (flags & 0xFF) == 0;
+                        let kind = GuildKind::from_u8(((flags >> 8) & 0xFF) as u8);
+                        let parent_ptr = self.read_u32(p + 0x58);
+                        let parent_id = if parent_ptr != 0 {
+                            ptr_to_id.get(&parent_ptr).copied()
+                        } else {
+                            None
+                        };
+                        let sort_order = self.read_i32(p + 0x5C);
+                        let tree_node = self.read_u32(p + 0x50);
+                        let htreeitem = if tree_node != 0 {
+                            self.read_u32(tree_node + 0x10)
+                        } else {
+                            0
+                        };
+
+                        let mut level_descs = Vec::new();
+                        if descs_loaded {
+                            level_descs.reserve(15);
+                            for lv in 0..15u32 {
+                                let d = self
+                                    .read_wstr(self.read_u32(p + 0x10 + lv * 4))
+                                    .unwrap_or_default();
+                                level_descs.push(d);
+                            }
+                            if level_descs.iter().all(|s| s.trim().is_empty()) {
+                                level_descs.clear();
+                            }
+                        }
+
+                        guild_tree.push(GuildTreeNode {
+                            id: gid,
+                            name: gname,
+                            level: glvl.clamp(0, 30),
+                            parent_id,
+                            sort_order,
+                            kind,
+                            htreeitem,
+                            level_descs,
+                        });
+                    }
+                    guild_tree.sort_by_key(|g| (g.sort_order, g.id));
+                }
+            }
+        }
+
+        // Learned Skills & Spells
+        let skills = self
+            .globals
+            .get("TSkillsForm")
+            .map(|&p| self.read_textbox_skills(p))
+            .unwrap_or_default();
+        let spells = self
+            .globals
+            .get("TSpellsForm")
+            .map(|&p| self.read_textbox_skills(p))
+            .unwrap_or_default();
+
+        let data = SlowData { guilds, guild_tree, skills, spells };
+        *self.slow_cache.borrow_mut() = Some((std::time::Instant::now(), data.clone()));
+        data
+    }
+
     pub fn snapshot(&self) -> Option<GameSnapshot> {
         let main_form = *self.globals.get("TMainForm")?;
         let name = self.read_shortstr(main_form + 0x15D4, 52);
@@ -2627,100 +2744,7 @@ impl DarkSwordsReader {
             }
         }
 
-        // Learned Guilds + full TGuildTreeForm hierarchy
-        let mut guilds = Vec::new();
-        let mut guild_tree = Vec::new();
-        if let Some(&guild_form) = self.globals.get("TGuildTreeForm") {
-            let id_list = self.read_u32(guild_form + 0x330);
-            if id_list != 0 {
-                let flist = self.read_u32(id_list + 4);
-                let fcount = self.read_u32(id_list + 8) as usize;
-                if fcount > 0 && fcount < 250 {
-                    let raw = self.read_mem(flist, fcount * 4);
-                    let mut ptrs = Vec::with_capacity(fcount);
-                    let mut ptr_to_id: HashMap<u32, i32> = HashMap::with_capacity(fcount);
-                    for chunk in raw.chunks_exact(4) {
-                        let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        if p != 0 {
-                            let gid = self.read_i32(p + 0x04);
-                            ptrs.push((p, gid));
-                            ptr_to_id.insert(p, gid);
-                        }
-                    }
-
-                    for (p, gid) in ptrs {
-                        let glvl = self.read_i32(p + 0x4C);
-                        let gname = match self.read_wstr(self.read_u32(p + 0x54)) {
-                            Some(n) if !n.trim().is_empty() => n,
-                            _ => continue,
-                        };
-                        if glvl > 0 && glvl <= 30 {
-                            guilds.push(GuildInfo {
-                                name: gname.clone(),
-                                level: glvl,
-                            });
-                        }
-                        if gname.eq_ignore_ascii_case("DISABLED") {
-                            continue;
-                        }
-                        let flags = self.read_u32(p + 0x0C);
-                        let descs_loaded = (flags & 0xFF) == 0;
-                        let kind = GuildKind::from_u8(((flags >> 8) & 0xFF) as u8);
-                        let parent_ptr = self.read_u32(p + 0x58);
-                        let parent_id = if parent_ptr != 0 {
-                            ptr_to_id.get(&parent_ptr).copied()
-                        } else {
-                            None
-                        };
-                        let sort_order = self.read_i32(p + 0x5C);
-                        let tree_node = self.read_u32(p + 0x50);
-                        let htreeitem = if tree_node != 0 {
-                            self.read_u32(tree_node + 0x10)
-                        } else {
-                            0
-                        };
-
-                        let mut level_descs = Vec::new();
-                        if descs_loaded {
-                            level_descs.reserve(15);
-                            for lv in 0..15u32 {
-                                let d = self
-                                    .read_wstr(self.read_u32(p + 0x10 + lv * 4))
-                                    .unwrap_or_default();
-                                level_descs.push(d);
-                            }
-                            if level_descs.iter().all(|s| s.trim().is_empty()) {
-                                level_descs.clear();
-                            }
-                        }
-
-                        guild_tree.push(GuildTreeNode {
-                            id: gid,
-                            name: gname,
-                            level: glvl.clamp(0, 30),
-                            parent_id,
-                            sort_order,
-                            kind,
-                            htreeitem,
-                            level_descs,
-                        });
-                    }
-                    guild_tree.sort_by_key(|g| (g.sort_order, g.id));
-                }
-            }
-        }
-
-        // Learned Skills & Spells
-        let skills = self
-            .globals
-            .get("TSkillsForm")
-            .map(|&p| self.read_textbox_skills(p))
-            .unwrap_or_default();
-        let spells = self
-            .globals
-            .get("TSpellsForm")
-            .map(|&p| self.read_textbox_skills(p))
-            .unwrap_or_default();
+        let SlowData { guilds, guild_tree, skills, spells } = self.read_slow();
 
         // Equipped Gear
         let gear = self.read_gear();
