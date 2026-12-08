@@ -244,7 +244,7 @@ impl TrackerApp {
         let asc = self.web_sort_asc;
         rows.sort_by(|a, b| match self.web_sort {
             WebSort::Item => {
-                let o = a.item_name.to_lowercase().cmp(&b.item_name.to_lowercase());
+                let o = crate::ui::widgets::cmp_ci(&a.item_name, &b.item_name);
                 if asc { o } else { o.reverse() }
             }
             WebSort::Sell => cmp_nonzero_u64(a.sell_price, b.sell_price, asc),
@@ -254,7 +254,7 @@ impl TrackerApp {
                 if asc { o } else { o.reverse() }
             }
             WebSort::Shop => {
-                let o = a.shop_name.to_lowercase().cmp(&b.shop_name.to_lowercase());
+                let o = crate::ui::widgets::cmp_ci(&a.shop_name, &b.shop_name);
                 if asc { o } else { o.reverse() }
             }
         });

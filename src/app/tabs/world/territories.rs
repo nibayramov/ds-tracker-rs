@@ -69,9 +69,9 @@ impl TrackerApp {
             let a = &self.world_cache.territories[ai];
             let b = &self.world_cache.territories[bi];
             let ord = match sort {
-                LocSort::Territory => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                LocSort::Territory => crate::ui::widgets::cmp_ci(&a.name, &b.name),
                 LocSort::Level => match (a.min_level == 0, b.min_level == 0) {
-                    (true, true) => return a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    (true, true) => return crate::ui::widgets::cmp_ci(&a.name, &b.name),
                     (true, false) => return std::cmp::Ordering::Greater,
                     (false, true) => return std::cmp::Ordering::Less,
                     (false, false) => a.min_level.cmp(&b.min_level),
@@ -469,7 +469,7 @@ impl TrackerApp {
                     }
                     poi_tiles.sort_by(|a, b| {
                         a.0.cmp(&b.0)
-                            .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                            .then_with(|| crate::ui::widgets::cmp_ci(&a.2, &b.2))
                             .then_with(|| a.1.cmp(&b.1))
                     });
 

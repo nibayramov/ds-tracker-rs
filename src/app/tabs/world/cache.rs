@@ -486,7 +486,7 @@ impl WorldIndexCache {
                 b.count
                     .cmp(&a.count)
                     .then_with(|| b.sort_price().cmp(&a.sort_price()))
-                    .then_with(|| a.item_name.to_lowercase().cmp(&b.item_name.to_lowercase()))
+                    .then_with(|| crate::ui::widgets::cmp_ci(&a.item_name, &b.item_name))
             });
 
             let mob = UnifiedMob {
@@ -509,7 +509,7 @@ impl WorldIndexCache {
         }
 
         self.mobs
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            .sort_by(|a, b| crate::ui::widgets::cmp_ci(&a.name, &b.name));
         for (idx, m) in self.mobs.iter().enumerate() {
             self.mob_by_key.insert(m.key.clone(), idx);
             for d in &m.drops {
@@ -674,13 +674,13 @@ impl WorldIndexCache {
             });
             grp.mobs.sort_by(|a, b| {
                 match (a.min_level == 0, b.min_level == 0) {
-                    (true, true) => a.mob_name.to_lowercase().cmp(&b.mob_name.to_lowercase()),
+                    (true, true) => crate::ui::widgets::cmp_ci(&a.mob_name, &b.mob_name),
                     (true, false) => std::cmp::Ordering::Greater,
                     (false, true) => std::cmp::Ordering::Less,
                     (false, false) => a
                         .min_level
                         .cmp(&b.min_level)
-                        .then_with(|| a.mob_name.to_lowercase().cmp(&b.mob_name.to_lowercase())),
+                        .then_with(|| crate::ui::widgets::cmp_ci(&a.mob_name, &b.mob_name)),
                 }
             });
 

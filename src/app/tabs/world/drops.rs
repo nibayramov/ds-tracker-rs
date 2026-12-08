@@ -83,17 +83,17 @@ impl TrackerApp {
             let a = &self.world_cache.drops[ai];
             let b = &self.world_cache.drops[bi];
             let ord = match sort {
-                DropSort::Item => a.item_name.to_lowercase().cmp(&b.item_name.to_lowercase()),
-                DropSort::Mob => a.mob_name.to_lowercase().cmp(&b.mob_name.to_lowercase()),
-                DropSort::Region => a.region.to_lowercase().cmp(&b.region.to_lowercase()),
+                DropSort::Item => crate::ui::widgets::cmp_ci(&a.item_name, &b.item_name),
+                DropSort::Mob => crate::ui::widgets::cmp_ci(&a.mob_name, &b.mob_name),
+                DropSort::Region => crate::ui::widgets::cmp_ci(&a.region, &b.region),
                 DropSort::Count => a
                     .count
                     .cmp(&b.count)
-                    .then_with(|| a.item_name.to_lowercase().cmp(&b.item_name.to_lowercase())),
+                    .then_with(|| crate::ui::widgets::cmp_ci(&a.item_name, &b.item_name)),
                 DropSort::Price => a
                     .sort_price()
                     .cmp(&b.sort_price())
-                    .then_with(|| a.item_name.to_lowercase().cmp(&b.item_name.to_lowercase())),
+                    .then_with(|| crate::ui::widgets::cmp_ci(&a.item_name, &b.item_name)),
             };
             if asc { ord } else { ord.reverse() }
         });

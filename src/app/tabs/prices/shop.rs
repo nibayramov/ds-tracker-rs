@@ -179,7 +179,7 @@ impl TrackerApp {
         let asc = self.shop_sort_asc;
         rows.sort_by(|a, b| match self.shop_sort {
             ShopSort::Item => {
-                let o = a.item.name.to_lowercase().cmp(&b.item.name.to_lowercase());
+                let o = crate::ui::widgets::cmp_ci(&a.item.name, &b.item.name);
                 if asc { o } else { o.reverse() }
             }
             ShopSort::Price => cmp_nonzero_u64(a.item.price, b.item.price, asc),

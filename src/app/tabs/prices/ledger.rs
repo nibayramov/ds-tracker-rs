@@ -44,7 +44,7 @@ impl TrackerApp {
         let asc = self.prices_ui.ledger_sort_asc;
         rows.sort_by(|a, b| match self.prices_ui.ledger_sort {
             PriceSort::Name => {
-                let o = a.item_name.to_lowercase().cmp(&b.item_name.to_lowercase());
+                let o = crate::ui::widgets::cmp_ci(&a.item_name, &b.item_name);
                 if asc { o } else { o.reverse() }
             }
             PriceSort::LowestAsk => {

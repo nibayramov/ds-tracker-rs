@@ -436,7 +436,7 @@ pub fn aggregate_bag_items(inv: &[InventoryItem]) -> Vec<BagItem> {
             count,
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by(|a, b| crate::ui::widgets::cmp_ci(&a.name, &b.name));
     out
 }
 

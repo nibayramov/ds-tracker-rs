@@ -240,7 +240,7 @@ impl TrackerApp {
             let vb = b.selected_buy_price.saturating_mul(b.item.count as u64);
             match self.bag_sort {
                 BagSort::Item => {
-                    let o = a.item.name.to_lowercase().cmp(&b.item.name.to_lowercase());
+                    let o = crate::ui::widgets::cmp_ci(&a.item.name, &b.item.name);
                     if asc { o } else { o.reverse() }
                 }
                 BagSort::Qty => {
