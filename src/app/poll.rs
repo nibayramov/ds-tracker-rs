@@ -985,7 +985,7 @@ impl TrackerApp {
         self.bag_sync_rx = Some(rx);
         std::thread::spawn(move || {
             for (iid, name) in items {
-                let buyers: Vec<WebListing> = web_market::search_goods(&name)
+                let buyers: Option<Vec<WebListing>> = web_market::search_goods(&name)
                     .ok()
                     .map(|list| {
                         let exact: Vec<_> = list
@@ -995,8 +995,7 @@ impl TrackerApp {
                             .collect();
                         let src = if exact.is_empty() { list } else { exact };
                         src.into_iter().filter(|r| r.buy_price > 0).collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 if tx.send((iid, name, buyers)).is_err() {
                     break;
                 }
@@ -1013,6 +1012,8 @@ impl TrackerApp {
                 match rx.try_recv() {
                     Ok((iid, name, buyers)) => {
                         self.bag_sync_done += 1;
+                        // A failed request must not wipe stored buy orders.
+                        let Some(buyers) = buyers else { continue };
                         self.price_db.clear_buys_for_item(iid);
                         for w in buyers {
                             if !w.shop_name.is_empty() && !w.branches.is_empty() {

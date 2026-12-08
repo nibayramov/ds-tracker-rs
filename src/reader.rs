@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 
-use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -17,8 +17,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, SendMessageW, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_SETTEXT,
+   
+    PostMessageW, SendMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_SETTEXT,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -690,67 +690,6 @@ pub fn find_darkswords_pid() -> Option<u32> {
         }
         CloseHandle(snap);
         found
-    }
-}
-
-struct FindHwndCtx {
-    target_pid: u32,
-    hwnd: HWND,
-}
-
-unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let ctx = &mut *(lparam as *mut FindHwndCtx);
-    let mut pid: u32 = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
-        let mut cls = [0u16; 64];
-        let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) as usize;
-        let name = String::from_utf16_lossy(&cls[..len]);
-        if name == "TMainForm" || ctx.hwnd.is_null() {
-            ctx.hwnd = hwnd;
-            if name == "TMainForm" {
-                return 0; // found exact main form, stop
-            }
-        }
-    }
-    1
-}
-
-/// Send a virtual key directly to DarkSwords' TMainForm window without stealing focus.
-pub fn send_key(pid: u32, vk: usize, scan: isize, ch: Option<usize>) -> bool {
-    let mut ctx = FindHwndCtx {
-        target_pid: pid,
-        hwnd: std::ptr::null_mut(),
-    };
-    unsafe {
-        EnumWindows(Some(enum_windows_cb), &mut ctx as *mut FindHwndCtx as LPARAM);
-        if ctx.hwnd.is_null() {
-            return false;
-        }
-        let lparam_down: isize = 1 | (scan << 16);
-        let lparam_up: isize = 1 | (scan << 16) | (1 << 30) | (1 << 31);
-        PostMessageW(ctx.hwnd, WM_KEYDOWN, vk, lparam_down);
-        if let Some(c) = ch {
-            PostMessageW(ctx.hwnd, WM_CHAR, c, lparam_down);
-        }
-        PostMessageW(ctx.hwnd, WM_KEYUP, vk, lparam_up);
-        true
-    }
-}
-
-pub fn send_key_g(pid: u32) -> bool {
-    send_key(pid, 0x47, 0x22, Some(b'g' as usize))
-}
-
-pub fn is_process_foreground(pid: u32) -> bool {
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_null() {
-            return false;
-        }
-        let mut fg_pid: u32 = 0;
-        GetWindowThreadProcessId(fg, &mut fg_pid);
-        fg_pid == pid
     }
 }
 

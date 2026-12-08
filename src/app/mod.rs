@@ -122,7 +122,7 @@ pub struct TrackerApp {
     pending_chat_loots: Vec<poll::PendingChatLoot>,
     last_drop_note: String,
     bag_sync_running: bool,
-    bag_sync_rx: Option<Receiver<(i32, String, Vec<WebListing>)>>,
+    bag_sync_rx: Option<Receiver<(i32, String, Option<Vec<WebListing>>)>>,
     bag_sync_progress: String,
     bag_sync_total: usize,
     bag_sync_done: usize,

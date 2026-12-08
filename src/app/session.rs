@@ -2,7 +2,7 @@
 //! 1-second HP%/MP% combat vitals timeline, per-zone stats, and live drops.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::reader::GameSnapshot;
 
@@ -601,6 +601,7 @@ pub fn format_compact(val: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use crate::reader::{LocationInfo, VitalsInfo};
 
     fn mock_snap(name: &str, level: i32, exp_cur: u64, exp_max: u64, gold: u64, bank: u64) -> GameSnapshot {
