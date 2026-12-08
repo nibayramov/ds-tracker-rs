@@ -614,11 +614,7 @@ impl TrackerApp {
                 .cmp(&a.is_quest)
                 .then_with(|| (a.min_level == 0).cmp(&(b.min_level == 0)))
                 .then_with(|| a.min_level.cmp(&b.min_level))
-                .then_with(|| {
-                    a.display_name
-                        .to_lowercase()
-                        .cmp(&b.display_name.to_lowercase())
-                })
+                .then_with(|| crate::ui::widgets::cmp_ci(&a.display_name, &b.display_name))
         });
 
         let selected_count = rows.iter().filter(|r| r.checked).count();

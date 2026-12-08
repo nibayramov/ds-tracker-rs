@@ -353,13 +353,13 @@ impl TrackerApp {
                 SkillSort::Level => a
                     .level
                     .cmp(&b.level)
-                    .then_with(|| b.name.to_lowercase().cmp(&a.name.to_lowercase())),
+                    .then_with(|| crate::ui::widgets::cmp_ci(&b.name, &a.name)),
                 SkillSort::Progress => a
                     .ratio
                     .partial_cmp(&b.ratio)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.level.cmp(&b.level)),
-                SkillSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SkillSort::Name => crate::ui::widgets::cmp_ci(&a.name, &b.name),
                 SkillSort::Category => a
                     .meta
                     .category

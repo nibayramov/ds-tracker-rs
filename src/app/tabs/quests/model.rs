@@ -233,11 +233,8 @@ pub fn build_enriched_quests(
             }
 
             if let Some(ref mob_name) = mob_target {
-                let mob_lo = mob_name.to_ascii_lowercase();
                 for ((mname, lid), sighting) in &world_db.mobs {
-                    if mname.eq_ignore_ascii_case(mob_name)
-                        || mname.to_ascii_lowercase() == mob_lo
-                    {
+                    if mname.eq_ignore_ascii_case(mob_name) {
                         if sighting.min_level > 0 {
                             mob_level = Some(match mob_level {
                                 Some((lo, hi)) => {

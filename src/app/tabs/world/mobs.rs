@@ -111,25 +111,25 @@ impl TrackerApp {
             let a = &self.world_cache.mobs[ai];
             let b = &self.world_cache.mobs[bi];
             let ord = match sort {
-                MobSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                MobSort::Name => crate::ui::widgets::cmp_ci(&a.name, &b.name),
                 MobSort::Level => match (a.min_lvl == 0, b.min_lvl == 0) {
-                    (true, true) => return a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    (true, true) => return crate::ui::widgets::cmp_ci(&a.name, &b.name),
                     (true, false) => return std::cmp::Ordering::Greater,
                     (false, true) => return std::cmp::Ordering::Less,
                     (false, false) => a
                         .min_lvl
                         .cmp(&b.min_lvl)
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                        .then_with(|| crate::ui::widgets::cmp_ci(&a.name, &b.name)),
                 },
                 MobSort::Seen => a
                     .total_seen
                     .cmp(&b.total_seen)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                    .then_with(|| crate::ui::widgets::cmp_ci(&a.name, &b.name)),
                 MobSort::Drops => a
                     .drops
                     .len()
                     .cmp(&b.drops.len())
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                    .then_with(|| crate::ui::widgets::cmp_ci(&a.name, &b.name)),
             };
             if asc { ord } else { ord.reverse() }
         });

@@ -493,3 +493,10 @@ pub fn paint_text(ui: &Ui, pos: egui::Pos2, anchor: Align2, text: &str, size: f3
     ui.painter()
         .text(pos, anchor, text, FontId::proportional(size), color);
 }
+
+/// Case-insensitive ordering without allocating.
+pub fn cmp_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
