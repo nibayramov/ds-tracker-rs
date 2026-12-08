@@ -451,59 +451,21 @@ impl PriceDb {
 
     /// Merge one or more `(town, location_id)` branches for a single shop and persist to SQLite.
     pub fn merge_shop_branches(&mut self, shop_name: &str, branches: &[(String, i32)]) -> bool {
-        let key = shop_name.trim().to_lowercase();
-        if key.is_empty() || branches.is_empty() {
-            return false;
-        }
-        let mut to_upsert: Vec<(String, i32)> = Vec::new();
-        let list = self.shop_branches.entry(key.clone()).or_default();
-        for (town, lid) in branches {
-            if *lid <= 0 {
-                continue;
-            }
-            let town_clean = town.trim().to_string();
-            if let Some(existing) = list.iter_mut().find(|(_, id)| *id == *lid) {
-                if existing.0.is_empty() && !town_clean.is_empty() {
-                    existing.0 = town_clean.clone();
-                    to_upsert.push((town_clean, *lid));
-                }
-            } else {
-                list.push((town_clean.clone(), *lid));
-                to_upsert.push((town_clean, *lid));
-            }
-        }
-        if to_upsert.is_empty() {
-            return false;
-        }
-        self.db.with_conn(|conn| {
-            let Ok(tx) = conn.transaction() else {
-                return;
-            };
-            {
-                let Ok(mut stmt) = tx.prepare(
-                    "INSERT INTO shop_locations (shop_key, location_id, town)
-                     VALUES (?1, ?2, ?3)
-                     ON CONFLICT(shop_key, location_id) DO UPDATE SET
-                        town = CASE WHEN excluded.town != '' THEN excluded.town ELSE shop_locations.town END",
-                ) else {
-                    return;
-                };
-                for (town, lid) in &to_upsert {
-                    let _ = stmt.execute(params![key, lid, town]);
-                }
-            }
-            let _ = tx.commit();
-        });
-        true
+        self.merge_branches(std::iter::once((shop_name, branches))) > 0
     }
 
     /// Merge the full `shop-map` catalog into `shop_branches` and persist in a single transaction.
-    pub fn merge_shop_catalog(
+    pub fn merge_shop_catalog(&mut self, catalog: &HashMap<String, Vec<(String, i32)>>) -> usize {
+        self.merge_branches(catalog.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
+    }
+
+    /// Shared merge: returns the number of rows inserted or updated.
+    fn merge_branches<'a>(
         &mut self,
-        catalog: &HashMap<String, Vec<(String, i32)>>,
+        shops: impl Iterator<Item = (&'a str, &'a [(String, i32)])>,
     ) -> usize {
         let mut to_upsert: Vec<(String, String, i32)> = Vec::new();
-        for (raw_key, branches) in catalog {
+        for (raw_key, branches) in shops {
             let key = raw_key.trim().to_lowercase();
             if key.is_empty() {
                 continue;
