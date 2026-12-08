@@ -297,6 +297,10 @@ impl TrackerApp {
         let t0 = Instant::now();
 
         if self.reader.is_none() {
+            if self.last_attach_try.elapsed() < Duration::from_millis(1000) {
+                return;
+            }
+            self.last_attach_try = Instant::now();
             match find_darkswords_pid() {
                 Some(pid) => match DarkSwordsReader::attach(pid) {
                     Ok(r) => {
@@ -499,8 +503,13 @@ impl TrackerApp {
                     // Poll shop listings & backpack every 500ms so combat polling stays fast
                     if self.last_shop_poll.elapsed() >= Duration::from_millis(500) {
                         self.last_shop_poll = Instant::now();
-                        self.world_db.ingest_codex_drops(&r.read_known_drops());
-                        if !self.world_db.map_tiles_loaded() || self.region_id_map.is_empty() {
+                        if !self.world_db.codex_loaded() {
+                            self.world_db.ingest_codex_drops(&r.read_known_drops());
+                        }
+                        if (!self.world_db.map_tiles_loaded() || self.region_id_map.is_empty())
+                            && self.last_tiles_try.elapsed() >= Duration::from_secs(5)
+                        {
+                            self.last_tiles_try = Instant::now();
                             let tiles = r.read_map_tiles();
                             for t in &tiles {
                                 if t.region_id > 0 && !t.region.is_empty() {
@@ -795,9 +804,15 @@ impl TrackerApp {
                     self.snapshot = Some(snap);
                 }
                 None => {
-                    self.reader = None;
+                    // Keep the reader (and its caches) while the process lives, e.g. at
+                    // character select; only re-attach after the process is gone.
                     self.snapshot = None;
-                    self.status = "Lost connection — reconnecting...".into();
+                    if r.is_alive() {
+                        self.status = "Waiting for character...".into();
+                    } else {
+                        self.reader = None;
+                        self.status = "Lost connection — reconnecting...".into();
+                    }
                 }
             }
         }

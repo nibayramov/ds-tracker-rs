@@ -834,6 +834,13 @@ impl DarkSwordsReader {
         self.pid
     }
 
+    /// True while the attached process is still running.
+    pub fn is_alive(&self) -> bool {
+        let mut code: u32 = 0;
+        let ok = unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(self.handle, &mut code) };
+        ok != 0 && code == 259 // STILL_ACTIVE
+    }
+
     /// Trigger DarkSwords' built-in Map navigator ("Travel to specified point") without
     /// requiring game focus or cursor movement.
     ///
@@ -1150,27 +1157,38 @@ impl DarkSwordsReader {
         }
     }
 
-    fn read_u16(&self, addr: u32) -> u16 {
-        let d = self.read_mem(addr, 2);
-        if d.len() == 2 {
-            u16::from_le_bytes([d[0], d[1]])
-        } else {
-            0
+    fn read_into(&self, addr: u32, buf: &mut [u8]) -> bool {
+        if addr == 0 || buf.is_empty() {
+            return false;
         }
+        let mut read_bytes: usize = 0;
+        let ok = unsafe {
+            ReadProcessMemory(
+                self.handle,
+                addr as usize as *const c_void,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len(),
+                &mut read_bytes,
+            )
+        };
+        ok != 0 && read_bytes == buf.len()
+    }
+
+    fn read_array<const N: usize>(&self, addr: u32) -> Option<[u8; N]> {
+        let mut b = [0u8; N];
+        self.read_into(addr, &mut b).then_some(b)
+    }
+
+    fn read_u16(&self, addr: u32) -> u16 {
+        self.read_array::<2>(addr).map_or(0, u16::from_le_bytes)
     }
 
     fn read_u8(&self, addr: u32) -> u8 {
-        let d = self.read_mem(addr, 1);
-        d.first().copied().unwrap_or(0)
+        self.read_array::<1>(addr).map_or(0, |b| b[0])
     }
 
     fn read_u32(&self, addr: u32) -> u32 {
-        let d = self.read_mem(addr, 4);
-        if d.len() == 4 {
-            u32::from_le_bytes([d[0], d[1], d[2], d[3]])
-        } else {
-            0
-        }
+        self.read_array::<4>(addr).map_or(0, u32::from_le_bytes)
     }
 
     fn read_i32(&self, addr: u32) -> i32 {
@@ -1178,21 +1196,11 @@ impl DarkSwordsReader {
     }
 
     fn read_u64(&self, addr: u32) -> u64 {
-        let d = self.read_mem(addr, 8);
-        if d.len() == 8 {
-            u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
-        } else {
-            0
-        }
+        self.read_array::<8>(addr).map_or(0, u64::from_le_bytes)
     }
 
     fn read_f64(&self, addr: u32) -> f64 {
-        let d = self.read_mem(addr, 8);
-        if d.len() == 8 {
-            f64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
-        } else {
-            0.0
-        }
+        self.read_array::<8>(addr).map_or(0.0, f64::from_le_bytes)
     }
 
     /// Read live active affects/buffs/potions/shields/triggers from

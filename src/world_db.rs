@@ -374,6 +374,10 @@ impl WorldDb {
         });
     }
 
+    pub fn codex_loaded(&self) -> bool {
+        self.codex_loaded
+    }
+
     pub fn ingest_codex_drops(&mut self, known: &[KnownDrop]) {
         if self.codex_loaded || known.is_empty() {
             return;
