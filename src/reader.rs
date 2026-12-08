@@ -719,6 +719,7 @@ pub struct DarkSwordsReader {
     chat_seeded: Cell<bool>,
     last_chat_run_ptr: Cell<u32>,
     slow_cache: RefCell<Option<(std::time::Instant, SlowData)>>,
+    missing_attempts: RefCell<HashMap<(i32, i32), std::time::Instant>>,
 }
 
 #[derive(Clone, Default)]
@@ -769,6 +770,7 @@ impl DarkSwordsReader {
             chat_seeded: Cell::new(false),
             last_chat_run_ptr: Cell::new(0),
             slow_cache: RefCell::new(None),
+            missing_attempts: RefCell::new(HashMap::new()),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
@@ -2154,7 +2156,24 @@ impl DarkSwordsReader {
         }
     }
 
-    fn populate_missing_gear_meta(&self, missing: &HashSet<(i32, i32)>) {
+    fn populate_missing_gear_meta(&self, missing_all: &HashSet<(i32, i32)>) {
+        // Negative cache: do not re-scan the whole TItemList for keys we recently failed to resolve.
+        let now = std::time::Instant::now();
+        let ttl = std::time::Duration::from_secs(15);
+        let missing: HashSet<(i32, i32)> = {
+            let mut tried = self.missing_attempts.borrow_mut();
+            tried.retain(|_, t| now.duration_since(*t) < ttl);
+            let fresh: HashSet<(i32, i32)> = missing_all
+                .iter()
+                .copied()
+                .filter(|k| !tried.contains_key(k))
+                .collect();
+            for k in &fresh {
+                tried.insert(*k, now);
+            }
+            fresh
+        };
+        let missing = &missing;
         if missing.is_empty() {
             return;
         }
@@ -2177,10 +2196,9 @@ impl DarkSwordsReader {
             if ip == 0 {
                 continue;
             }
-            let hdr = self.read_mem(ip, 8);
-            if hdr.len() < 8 {
+            let Some(hdr) = self.read_array::<8>(ip) else {
                 continue;
-            }
+            };
             let iid = i32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
             if !needed_iids.contains(&iid) {
                 continue;
