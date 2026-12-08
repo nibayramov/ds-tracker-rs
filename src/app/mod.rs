@@ -42,6 +42,10 @@ pub struct TrackerApp {
     auto_collect: bool,
     auto_collect_ms: u64,
     last_collect: Instant,
+    collect_sig: u64,
+    stair_moves: Vec<Instant>,
+    collect_stuck_tries: u32,
+    last_shortcut_send: Instant,
     last_loc_id: i32,
     collect_count: u64,
     auto_num0: bool,
@@ -201,6 +205,10 @@ impl TrackerApp {
             auto_collect: false,
             auto_collect_ms: 600,
             last_collect: Instant::now() - Duration::from_secs(10),
+            collect_sig: 0,
+            stair_moves: Vec::new(),
+            collect_stuck_tries: 0,
+            last_shortcut_send: Instant::now() - Duration::from_secs(10),
             last_loc_id: 0,
             collect_count: 0,
             auto_num0: false,
@@ -350,7 +358,16 @@ impl TrackerApp {
         let mut send_enter = false;
         let mut send_collect = false;
         let wants_kb = ctx.wants_keyboard_input();
+        // Held keys produce OS key-repeat events; forward them at most every 150 ms
+        // so a held arrow / Enter / G cannot flood the game with packets.
+        let throttle_ok = self.last_shortcut_send.elapsed() >= Duration::from_millis(150);
         ctx.input(|i| {
+            let fresh = |k: Key| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == k)
+                })
+            };
+            let key_pressed = |k: Key| i.key_pressed(k) && (fresh(k) || throttle_ok);
             if i.modifiers.command {
                 for (k, tab) in keys.iter().zip(ActiveTab::ALL) {
                     if i.key_pressed(*k) {
@@ -367,25 +384,26 @@ impl TrackerApp {
                     (Key::ArrowRight, MoveDirection::Right),
                 ];
                 for (k, dir) in arrows {
-                    if i.key_pressed(k) {
+                    if key_pressed(k) {
                         move_dirs.push(dir);
                     }
                 }
-                if i.key_pressed(Key::PageUp) || i.key_pressed(Key::U) {
+                if key_pressed(Key::PageUp) || key_pressed(Key::U) {
                     stair_up = true;
                 }
-                if i.key_pressed(Key::PageDown) || i.key_pressed(Key::D) {
+                if key_pressed(Key::PageDown) || key_pressed(Key::D) {
                     stair_down = true;
                 }
-                if i.key_pressed(Key::Enter) {
+                if key_pressed(Key::Enter) {
                     send_enter = true;
                 }
-                if i.key_pressed(Key::G) {
+                if key_pressed(Key::G) {
                     send_collect = true;
                 }
             }
         });
         if !move_dirs.is_empty() || stair_up || stair_down || send_enter || send_collect {
+            self.last_shortcut_send = Instant::now();
             if let Some(reader) = &self.reader {
                 for dir in move_dirs {
                     reader.signal_move(dir);

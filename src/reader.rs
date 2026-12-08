@@ -864,9 +864,8 @@ impl DarkSwordsReader {
             //    MoveToLocation. Must use PostMessageW (not SendMessageW) because an unreachable
             //    destination opens a modal "Cannot find the path." dialog that would otherwise
             //    block ds-tracker-rs's UI thread until dismissed.
-            PostMessageW(popup_hwnd, WM_COMMAND, menu_cmd, 0);
+            PostMessageW(popup_hwnd, WM_COMMAND, menu_cmd, 0) != 0
         }
-        true
     }
 
     /// Silently select a guild node in `TGuildTreeForm`'s `TTntTreeView` via `TVM_SELECTITEM`
@@ -929,9 +928,8 @@ impl DarkSwordsReader {
         let (cx, cy) = self.read_target_hit_center(item_ptr);
         let lparam = ((cy as u32 & 0xFFFF) << 16 | (cx as u32 & 0xFFFF)) as isize;
         unsafe {
-            PostMessageW(target_hwnd, WM_LBUTTONDBLCLK, 0, lparam);
+            PostMessageW(target_hwnd, WM_LBUTTONDBLCLK, 0, lparam) != 0
         }
-        true
     }
 
     /// Open a quest in-game by posting `WM_LBUTTONDBLCLK` to `TQuestListForm.dsTextBox1`
@@ -1000,10 +998,10 @@ impl DarkSwordsReader {
         let lparam_down: isize = 1 | (scan << 16) | ext;
         let lparam_up: isize = 1 | (scan << 16) | ext | (1 << 30) | (1 << 31);
         unsafe {
-            PostMessageW(main_hwnd, WM_KEYDOWN, vk, lparam_down);
-            PostMessageW(main_hwnd, WM_KEYUP, vk, lparam_up);
+            let down = PostMessageW(main_hwnd, WM_KEYDOWN, vk, lparam_down) != 0;
+            let up = PostMessageW(main_hwnd, WM_KEYUP, vk, lparam_up) != 0;
+            down && up
         }
-        true
     }
 
     /// Forward a directional movement key (`ArrowUp/Down/Left/Right`, `PageUp/PageDown`)
@@ -1062,9 +1060,8 @@ impl DarkSwordsReader {
         let (cx, cy) = self.read_target_hit_center(item_ptr);
         let lparam = ((cy as u32 & 0xFFFF) << 16 | (cx as u32 & 0xFFFF)) as isize;
         unsafe {
-            PostMessageW(ground_hwnd, WM_LBUTTONDBLCLK, 0, lparam);
+            PostMessageW(ground_hwnd, WM_LBUTTONDBLCLK, 0, lparam) != 0
         }
-        true
     }
 
     /// Read the hit-test center of a `TdsPlayerItem` using `[item + 0x1C..+0x2C]` (`TRect` checked
@@ -1228,7 +1225,16 @@ impl DarkSwordsReader {
         };
         let (hp_cur_f, hp_max_f) = read_bar(0x0BB4);
         let (mp_cur_f, mp_max_f) = read_bar(0x0BB0);
-        let (exp_cur_f, exp_max_f) = read_bar(0x0BAC);
+        let (exp_cur_f, mut exp_max_f) = read_bar(0x0BAC);
+        // EXP bar's `+0x210` max is clamped to the bar's visual range (e.g. 69997/69997
+        // while the caption shows 69997/806850). The real level-up target lives at `+0x248`.
+        let exp_bar = self.read_u32(main_form + 0x0BAC);
+        if exp_bar >= 0x10000 {
+            let real_max = self.read_f64(exp_bar + 0x248);
+            if real_max.is_finite() && real_max >= 1.0 && real_max < 1e12 && real_max >= exp_cur_f {
+                exp_max_f = real_max;
+            }
+        }
 
         let max_hp = if hp_max_f >= 1.0 {
             hp_max_f.round() as i32
@@ -2363,11 +2369,26 @@ impl DarkSwordsReader {
         cache.get(image_key).map(|e| f(e.version, &e.bytes))
     }
 
+    /// Bound long-session growth. Entries are re-captured from game memory on demand,
+    /// so dropping everything past a generous cap is safe.
+    fn trim_caches(&self) {
+        if self.gear_cache.borrow().len() > 4000 {
+            self.gear_cache.borrow_mut().clear();
+        }
+        if self.gear_image_cache.borrow().len() > 512 {
+            self.gear_image_cache.borrow_mut().clear();
+        }
+        if self.mob_image_cache.borrow().len() > 512 {
+            self.mob_image_cache.borrow_mut().clear();
+        }
+    }
+
     pub fn read_gear(&self) -> Vec<GearItem> {
         let mut raw_slots: Vec<(u8, String, i32, i32, i32)> = Vec::new();
         let Some(&inv_form) = self.globals.get("TInventoryForm") else {
             return Vec::new();
         };
+        self.trim_caches();
         let eq_panel = self.read_u32(inv_form + 0x3AC);
         if eq_panel == 0 {
             return Vec::new();
@@ -2881,6 +2902,12 @@ impl DarkSwordsReader {
         );
 
         let affects = self.read_affects(main_form);
+        // Grindstone toggle button (`E`) on TMainForm: TdsButton at [TMainForm + 0x744], down-state byte at +0x22A
+        // (same layout as the AGR `W` toggle `dsButton18` at [TMainForm + 0x73C]).
+        let grindstone_active = {
+            let btn = self.read_u32(main_form + 0x744);
+            btn >= 0x10000 && self.read_mem(btn + 0x22A, 1).first().is_some_and(|&b| b != 0)
+        };
         let vitals = self.read_vitals(main_form, hp_total, mp_total);
         let quests = self.read_quests();
 
@@ -2893,12 +2920,6 @@ impl DarkSwordsReader {
             currencies,
             location,
             active_path,
-        // Grindstone toggle button (`E`) on TMainForm: TdsButton at [TMainForm + 0x744], down-state byte at +0x22A
-        // (same layout as the AGR `W` toggle `dsButton18` at [TMainForm + 0x73C]).
-        let grindstone_active = {
-            let btn = self.read_u32(main_form + 0x744);
-            btn >= 0x10000 && self.read_mem(btn + 0x22A, 1).first().is_some_and(|&b| b != 0)
-        };
             stats: StatsInfo {
                 con: con_row,
                 str_stat: str_row,
@@ -2913,6 +2934,7 @@ impl DarkSwordsReader {
             },
             vitals,
             affects,
+            grindstone_active,
             guilds,
             guild_tree,
             skills,
@@ -2925,7 +2947,6 @@ impl DarkSwordsReader {
             targets,
             ground_items,
             dblclick_attack_blocked,
-            grindstone_active,
         })
     }
 }
@@ -3160,3 +3181,4 @@ mod tests {
         assert!(trace_active_path(0x20000, false, 4, 0, 3, read).is_empty());
     }
 }
+
