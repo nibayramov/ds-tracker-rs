@@ -680,17 +680,7 @@ fn currency_row(ui: &mut Ui, name: &str, amount: u64, accent: Color32, bold: boo
     });
 }
 
-fn fmt_u64(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
+use crate::ui::widgets::format_num as fmt_u64;
 
 fn currency_accent(name: &str) -> Color32 {
     let lower = name.to_ascii_lowercase();

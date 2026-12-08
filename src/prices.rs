@@ -95,7 +95,7 @@ pub struct PriceDb {
     summary_cache: std::cell::RefCell<(u64, HashMap<i32, Option<ItemMarketSummary>>)>,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -120,11 +120,7 @@ pub fn format_ago(ts: u64) -> String {
 }
 
 fn norm_side(side: &str) -> String {
-    if side.eq_ignore_ascii_case("Buy") || side.eq_ignore_ascii_case("Alt") {
-        "Buy".to_string()
-    } else {
-        "Sell".to_string()
-    }
+    crate::db::norm_side(side).to_string()
 }
 
 fn entry_key(shop_name: &str, item_id: i32, side: &str) -> (String, i32, String) {

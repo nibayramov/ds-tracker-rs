@@ -580,7 +580,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 
 // ── One-Time Legacy Migration ───────────────────────────────────────────────
 
-fn norm_side(side: &str) -> &'static str {
+pub(crate) fn norm_side(side: &str) -> &'static str {
     if side.eq_ignore_ascii_case("Buy") || side.eq_ignore_ascii_case("Alt") {
         "Buy"
     } else {
