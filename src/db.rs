@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS prices (
     PRIMARY KEY (shop_key, item_id, side)
 );
 CREATE INDEX IF NOT EXISTS idx_prices_item_id ON prices(item_id);
-CREATE INDEX IF NOT EXISTS idx_prices_item_name ON prices(item_name COLLATE NOCASE);
+DROP INDEX IF EXISTS idx_prices_item_name;
 
 CREATE TABLE IF NOT EXISTS locations (
     location_id   INTEGER PRIMARY KEY,
@@ -227,7 +227,7 @@ impl TrackerDb {
         }
         let mut conn = Connection::open(&path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = DELETE;
+            "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",

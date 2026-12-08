@@ -90,6 +90,7 @@ pub struct PriceDb {
     market_index: HashMap<i32, ItemMarketInfo>,
     shop_branches: HashMap<String, Vec<(String, i32)>>,
     revision: u64,
+    unique_items_cache: std::cell::Cell<(u64, usize)>,
 }
 
 fn now_secs() -> u64 {
@@ -136,6 +137,7 @@ impl PriceDb {
             market_index: HashMap::new(),
             shop_branches: HashMap::new(),
             revision: 0,
+            unique_items_cache: std::cell::Cell::new((u64::MAX, 0)),
         };
 
         price_db.db.with_conn(|conn| {
@@ -842,10 +844,12 @@ impl PriceDb {
     }
 
     pub fn unique_item_count(&self) -> usize {
-        let mut ids = std::collections::HashSet::new();
-        for e in self.entries.values() {
-            ids.insert(e.item_id);
+        let (rev, n) = self.unique_items_cache.get();
+        if rev == self.revision {
+            return n;
         }
+        let ids: std::collections::HashSet<i32> = self.entries.values().map(|e| e.item_id).collect();
+        self.unique_items_cache.set((self.revision, ids.len()));
         ids.len()
     }
 
