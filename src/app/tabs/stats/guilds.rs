@@ -419,7 +419,7 @@ pub fn render_guilds_subtab(
                         }
 
                         if ghost_button(ui, "Collapse", TEXT_DIM).clicked() {
-                            for g in &snap.guild_tree {
+                            for g in snap.guild_tree.iter() {
                                 if g.kind == GuildKind::Regular {
                                     state.collapsed_ids.insert(g.id);
                                 }

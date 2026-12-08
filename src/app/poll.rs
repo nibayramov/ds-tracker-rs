@@ -673,7 +673,10 @@ impl TrackerApp {
                     }
 
                     // Persist any newly loaded 15-level guild descriptions into SQLite
-                    for g in &snap.guild_tree {
+                    // (guild_tree only changes when the slow read refreshes)
+                    let slow_changed = snap.slow_gen != self.last_slow_gen;
+                    self.last_slow_gen = snap.slow_gen;
+                    for g in snap.guild_tree.iter().filter(|_| slow_changed) {
                         if !g.level_descs.is_empty() {
                             let needs_save = self
                                 .guild_catalog

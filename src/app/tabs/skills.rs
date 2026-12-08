@@ -1026,7 +1026,7 @@ fn render_mastery_card(ui: &mut Ui, all_entries: &[SkillEntry], snap: &GameSnaps
                 section_title(ui, &format!("Learned Guilds ({})", snap.guilds.len()));
                 ui.add_space(2.0);
 
-                let mut guilds = snap.guilds.clone();
+                let mut guilds: Vec<_> = snap.guilds.iter().cloned().collect();
                 guilds.sort_by(|a, b| b.level.cmp(&a.level));
 
                 for g in &guilds {

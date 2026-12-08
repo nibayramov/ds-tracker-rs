@@ -133,7 +133,7 @@ pub(crate) fn detect_build(snap: &GameSnapshot) -> BuildContext {
     let mut has_shield_skill = false;
     let mut has_backstab = false;
 
-    for sk in &snap.skills {
+    for sk in snap.skills.iter() {
         let n = sk.name.to_ascii_lowercase();
         let lvl = sk.level.max(1) as f32;
         if n.contains("backstab") {
@@ -171,7 +171,7 @@ pub(crate) fn detect_build(snap: &GameSnapshot) -> BuildContext {
     }
 
     // Guild signals
-    for g in &snap.guilds {
+    for g in snap.guilds.iter() {
         let n = g.name.to_ascii_lowercase();
         let lvl = g.level.max(1) as f32;
         if n.contains("quickness") || n.contains("agility") || n.contains("assassin") || n.contains("rogue") {
@@ -1324,8 +1324,11 @@ mod tests {
         let mut snap = GameSnapshot::default();
         snap.stats.dex = StatRow { base: 16, guild: 64, eq: 309, magic: 896, total: 1285, ..Default::default() };
         snap.stats.str_stat = StatRow { base: 8, guild: 64, eq: 38, magic: 1104, total: 1214, ..Default::default() };
-        snap.skills.push(SkillInfo { name: "Backstab".into(), level: 17 });
-        snap.skills.push(SkillInfo { name: "Dual Weapon".into(), level: 40 });
+        snap.skills = vec![
+            SkillInfo { name: "Backstab".into(), level: 17 },
+            SkillInfo { name: "Dual Weapon".into(), level: 40 },
+        ]
+        .into();
         snap.gear.push(GearItem {
             slot_order: 8,
             item_type: 6,

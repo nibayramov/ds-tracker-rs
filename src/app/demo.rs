@@ -87,6 +87,7 @@ pub fn install(app: &mut TrackerApp) {
     };
 
     let snap = GameSnapshot {
+        slow_gen: 0,
         name: "Elaril Nightbloom".into(),
         level: 37,
         experience: 1_284_530,
@@ -155,13 +156,13 @@ pub fn install(app: &mut TrackerApp) {
                 is_toggle: false,
             },
         ],
-        guilds: vec![
+        guilds: std::sync::Arc::new(vec![
             GuildInfo { name: "School of Power".into(), level: 15 },
             GuildInfo { name: "Middle School of Power".into(), level: 15 },
             GuildInfo { name: "Elite School of Power".into(), level: 11 },
             GuildInfo { name: "School of Quickness".into(), level: 15 },
-        ],
-        guild_tree: vec![
+        ]),
+        guild_tree: std::sync::Arc::new(vec![
             GuildTreeNode {
                 id: 1,
                 name: "School of Power".into(),
@@ -238,8 +239,8 @@ pub fn install(app: &mut TrackerApp) {
                 htreeitem: 0,
                 level_descs: Vec::new(),
             },
-        ],
-        skills: vec![
+        ]),
+        skills: std::sync::Arc::new(vec![
             SkillInfo { name: "Defensive Stance".into(), level: 40 },
             SkillInfo { name: "Dual Weapon".into(), level: 40 },
             SkillInfo { name: "Stealth".into(), level: 20 },
@@ -248,15 +249,15 @@ pub fn install(app: &mut TrackerApp) {
             SkillInfo { name: "Dagger Mastery".into(), level: 14 },
             SkillInfo { name: "Blade Mastery".into(), level: 3 },
             SkillInfo { name: "Two-Weapon Defense".into(), level: 6 },
-        ],
-        spells: vec![
+        ]),
+        spells: std::sync::Arc::new(vec![
             SkillInfo { name: "Stealth".into(), level: 20 },
             SkillInfo { name: "Cure Wounds".into(), level: 10 },
             SkillInfo { name: "Bears Blood".into(), level: 5 },
             SkillInfo { name: "Focus Attack".into(), level: 5 },
             SkillInfo { name: "Shadowdance".into(), level: 1 },
             SkillInfo { name: "Trigger: Racial".into(), level: 1 },
-        ],
+        ]),
         gear: vec![
             gear(0, "Head", "Shadow Hood", "", 32, (88, 100), g(|s| { s.ac = 6; s.dex = 2; })),
             gear(1, "Neck", "Amulet of Vigor", "[*] of the Bear", 30, (0, 0), g(|s| { s.con = 3; s.hp = 25; })),

@@ -742,7 +742,8 @@ mod tests {
             skills: vec![
                 SkillInfo { name: "Backstab".into(), level: 17 },
                 SkillInfo { name: "Dual Weapon".into(), level: 40 },
-            ],
+            ]
+            .into(),
             gear: vec![
                 GearItem {
                     slot_order: 8,

@@ -584,10 +584,12 @@ pub struct GameSnapshot {
     pub stats: StatsInfo,
     pub vitals: VitalsInfo,
     pub affects: Vec<ActiveAffect>,
-    pub guilds: Vec<GuildInfo>,
-    pub guild_tree: Vec<GuildTreeNode>,
-    pub skills: Vec<SkillInfo>,
-    pub spells: Vec<SkillInfo>,
+    pub guilds: std::sync::Arc<Vec<GuildInfo>>,
+    pub guild_tree: std::sync::Arc<Vec<GuildTreeNode>>,
+    pub skills: std::sync::Arc<Vec<SkillInfo>>,
+    pub spells: std::sync::Arc<Vec<SkillInfo>>,
+    /// Bumps whenever the slow-read data (guilds/skills/spells) is re-read.
+    pub slow_gen: u64,
     pub gear: Vec<GearItem>,
     pub quests: Vec<QuestInfo>,
     pub targets: Vec<TargetInfo>,
@@ -711,14 +713,16 @@ pub struct DarkSwordsReader {
     slow_cache: RefCell<Option<(std::time::Instant, SlowData)>>,
     missing_attempts: RefCell<HashMap<(i32, i32), std::time::Instant>>,
     stats_cache: RefCell<Option<(std::time::Instant, Vec<FullStatEntry>)>>,
+    slow_gen_counter: Cell<u64>,
 }
 
 #[derive(Clone, Default)]
 struct SlowData {
-    guilds: Vec<GuildInfo>,
-    guild_tree: Vec<GuildTreeNode>,
-    skills: Vec<SkillInfo>,
-    spells: Vec<SkillInfo>,
+    guilds: std::sync::Arc<Vec<GuildInfo>>,
+    guild_tree: std::sync::Arc<Vec<GuildTreeNode>>,
+    skills: std::sync::Arc<Vec<SkillInfo>>,
+    spells: std::sync::Arc<Vec<SkillInfo>>,
+    gen: u64,
 }
 
 impl Drop for DarkSwordsReader {
@@ -763,6 +767,7 @@ impl DarkSwordsReader {
             slow_cache: RefCell::new(None),
             missing_attempts: RefCell::new(HashMap::new()),
             stats_cache: RefCell::new(None),
+            slow_gen_counter: Cell::new(0),
         };
         reader.discover_globals();
         if !reader.globals.contains_key("TMainForm") {
@@ -2536,7 +2541,15 @@ impl DarkSwordsReader {
             .map(|&p| self.read_textbox_skills(p))
             .unwrap_or_default();
 
-        let data = SlowData { guilds, guild_tree, skills, spells };
+        let gen = self.slow_gen_counter.get().wrapping_add(1);
+        self.slow_gen_counter.set(gen);
+        let data = SlowData {
+            guilds: guilds.into(),
+            guild_tree: guild_tree.into(),
+            skills: skills.into(),
+            spells: spells.into(),
+            gen,
+        };
         *self.slow_cache.borrow_mut() = Some((std::time::Instant::now(), data.clone()));
         data
     }
@@ -2678,7 +2691,7 @@ impl DarkSwordsReader {
             }
         }
 
-        let SlowData { guilds, guild_tree, skills, spells } = self.read_slow();
+        let SlowData { guilds, guild_tree, skills, spells, gen: slow_gen } = self.read_slow();
 
         // Equipped Gear
         let gear = self.read_gear();
@@ -2871,6 +2884,7 @@ impl DarkSwordsReader {
             guild_tree,
             skills,
             spells,
+            slow_gen,
             gear,
             quests,
             targets,
