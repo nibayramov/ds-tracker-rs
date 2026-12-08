@@ -1051,6 +1051,83 @@ fn render_location_card(
                 label_trunc(ui, small(parts.join("  ›  "), TEXT_DIM));
             }
 
+            if loc.exit_up > 0 || loc.exit_down > 0 {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    let format_stair_btn = |dest_id: i32| -> (String, String) {
+                        if let Some(et) = territory.and_then(|t| t.exit_targets.get(&dest_id)) {
+                            let same_region = territory
+                                .map(|t| et.region.eq_ignore_ascii_case(&t.name))
+                                .unwrap_or(false);
+                            let short = if !same_region && !et.region.is_empty() {
+                                et.region.clone()
+                            } else {
+                                format!("L{}", et.z)
+                            };
+                            let full = if !same_region && !et.region.is_empty() {
+                                if et.location_name.is_empty() {
+                                    format!("{} (#{dest_id})", et.region)
+                                } else {
+                                    format!("{} - {} (#{dest_id})", et.location_name, et.region)
+                                }
+                            } else if !et.location_name.is_empty() {
+                                format!("{} (L{}, #{dest_id})", et.location_name, et.z)
+                            } else {
+                                format!("L{} (#{dest_id})", et.z)
+                            };
+                            (short, full)
+                        } else {
+                            (format!("#{dest_id}"), format!("#{dest_id}"))
+                        }
+                    };
+
+                    if loc.exit_up > 0 {
+                        let (short, full) = format_stair_btn(loc.exit_up);
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{} Up - {}", icons::ARROW_UP, short))
+                                .size(11.0)
+                                .strong()
+                                .color(GREEN),
+                        )
+                        .fill(tint(GREEN, 0.14))
+                        .stroke(Stroke::new(1.0_f32, tint(GREEN, 0.55)))
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(Vec2::new(0.0, 21.0));
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!("Go Up -> {full}  (Key: U / PageUp)"))
+                            .clicked()
+                        {
+                            local_actions.push(UiAction::MoveTo(loc.exit_up, full));
+                        }
+                    }
+
+                    if loc.exit_down > 0 {
+                        let (short, full) = format_stair_btn(loc.exit_down);
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{} Down - {}", icons::ARROW_DOWN, short))
+                                .size(11.0)
+                                .strong()
+                                .color(GREEN),
+                        )
+                        .fill(tint(GREEN, 0.14))
+                        .stroke(Stroke::new(1.0_f32, tint(GREEN, 0.55)))
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(Vec2::new(0.0, 21.0));
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!("Go Down -> {full}  (Key: D / PageDown)"))
+                            .clicked()
+                        {
+                            local_actions.push(UiAction::MoveTo(loc.exit_down, full));
+                        }
+                    }
+                });
+            }
+
             if let Some(t) = territory.filter(|t| !t.tiles.is_empty()) {
                 ui.add_space(6.0);
 

@@ -560,10 +560,12 @@ impl TrackerApp {
                     Vec2::new(left_w, avail_h),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        ui.set_max_width(left_w);
                         egui::ScrollArea::vertical()
                             .id_salt("skills_roster_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
                                 render_roster(
                                     ui,
                                     &visible,
@@ -581,10 +583,12 @@ impl TrackerApp {
                     Vec2::new(INSPECTOR_WIDTH, avail_h),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        ui.set_max_width(INSPECTOR_WIDTH);
                         egui::ScrollArea::vertical()
                             .id_salt("skills_inspector_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                ui.set_max_width(ui.available_width());
                                 ui.spacing_mut().item_spacing.y = 10.0;
                                 let selected_entry = self
                                     .skill_selected
@@ -919,27 +923,33 @@ fn render_inspector_card(ui: &mut Ui, entry: &SkillEntry, snap: &GameSnapshot) {
 
             match &entry.synergy {
                 SynergyStatus::Matched(item) => {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal_top(|ui| {
                         label_nowrap(
                             ui,
                             RichText::new(icons::CHECK_CIRCLE).size(13.0).color(GREEN),
                         );
-                        ui.label(small(
-                            format!("{} active ({})", entry.meta.weapon_req.label(), item),
-                            GREEN,
-                        ));
+                        ui.add(
+                            egui::Label::new(small(
+                                format!("{} active ({})", entry.meta.weapon_req.label(), item),
+                                GREEN,
+                            ))
+                            .wrap(),
+                        );
                     });
                 }
                 SynergyStatus::Missing(req) => {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal_top(|ui| {
                         label_nowrap(
                             ui,
                             RichText::new(icons::WARNING).size(13.0).color(AMBER),
                         );
-                        ui.label(small(
-                            format!("Requires {req} equipped to take full effect"),
-                            AMBER,
-                        ));
+                        ui.add(
+                            egui::Label::new(small(
+                                format!("Requires {req} equipped to take full effect"),
+                                AMBER,
+                            ))
+                            .wrap(),
+                        );
                     });
                 }
                 SynergyStatus::Neutral => {}
@@ -948,7 +958,10 @@ fn render_inspector_card(ui: &mut Ui, entry: &SkillEntry, snap: &GameSnapshot) {
 
         // Full Mechanics
         section_title(ui, "Mechanics");
-        ui.label(RichText::new(entry.meta.description).size(12.5).color(TEXT_DIM));
+        ui.add(
+            egui::Label::new(RichText::new(entry.meta.description).size(12.5).color(TEXT_DIM))
+                .wrap(),
+        );
 
         // Tactical Tip
         if !entry.meta.tip.is_empty() {
@@ -961,7 +974,7 @@ fn render_inspector_card(ui: &mut Ui, entry: &SkillEntry, snap: &GameSnapshot) {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_top(|ui| {
                         label_nowrap(ui, RichText::new(icons::SPARKLE).size(12.5).color(GOLD));
-                        ui.label(small(entry.meta.tip, TEXT));
+                        ui.add(egui::Label::new(small(entry.meta.tip, TEXT)).wrap());
                     });
                 });
         }
@@ -997,7 +1010,7 @@ fn render_mastery_card(ui: &mut Ui, all_entries: &[SkillEntry], snap: &GameSnaps
                         Vec2::new(66.0, 16.0),
                         egui::Label::new(small(*cat, TEXT_DIM)).truncate().selectable(false),
                     );
-                    let bar_w = (ui.available_width() - 48.0).max(40.0);
+                    let bar_w = (ui.available_width() - 56.0).max(40.0);
                     progress(ui, (*lv as f32 / max_cat_lv).clamp(0.06, 1.0), cc, bar_w, 5.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         label_nowrap(ui, mono(format!("{lv} lv"), TEXT_DIM));
@@ -1018,11 +1031,11 @@ fn render_mastery_card(ui: &mut Ui, all_entries: &[SkillEntry], snap: &GameSnaps
 
                 for g in &guilds {
                     let (tier, tier_col) = guild_tier_label(g.level);
-                    ui.horizontal(|ui| {
-                        label_trunc(ui, RichText::new(&g.name).size(12.5).color(TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            pill(ui, tier, tier_col);
-                            label_nowrap(ui, mono(format!("Lv.{:>2}", g.level), GOLD).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(ui, tier, tier_col);
+                        label_nowrap(ui, mono(format!("Lv.{:>2}", g.level), GOLD).strong());
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            label_trunc(ui, RichText::new(&g.name).size(12.5).color(TEXT));
                         });
                     });
                 }

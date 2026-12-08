@@ -60,6 +60,7 @@ pub enum TileMarker {
     Dump,
     StairsUp,
     StairsDown,
+    StairsBoth,
 }
 
 impl TileMarker {
@@ -114,7 +115,9 @@ impl TileMarker {
                 return Some(Self::Arena);
             }
         }
-        if tile.exit_up > 0 {
+        if tile.exit_up > 0 && tile.exit_down > 0 {
+            Some(Self::StairsBoth)
+        } else if tile.exit_up > 0 {
             Some(Self::StairsUp)
         } else if tile.exit_down > 0 {
             Some(Self::StairsDown)
@@ -142,6 +145,7 @@ impl TileMarker {
             Self::Dump => icons::TRASH,
             Self::StairsUp => icons::ARROW_UP,
             Self::StairsDown => icons::ARROW_DOWN,
+            Self::StairsBoth => icons::ARROWS_DOWN_UP,
         }
     }
 
@@ -164,6 +168,7 @@ impl TileMarker {
             Self::Dump => "Dump",
             Self::StairsUp => "Stairs Up",
             Self::StairsDown => "Stairs Down",
+            Self::StairsBoth => "Stairs Up/Down",
         }
     }
 
@@ -186,6 +191,7 @@ impl TileMarker {
             Self::Dump => TEXT_DIM,
             Self::StairsUp => GREEN,
             Self::StairsDown => Color32::from_rgb(0x4A, 0xDE, 0x80),
+            Self::StairsBoth => GREEN,
         }
     }
 }
@@ -291,7 +297,7 @@ pub fn collect_corridor_pairs(tiles: &[&TrackedLocation]) -> Vec<(usize, usize)>
     pairs
 }
 
-fn format_exit_dest(territory: &UnifiedTerritory, target_id: i32) -> String {
+pub(crate) fn format_exit_dest(territory: &UnifiedTerritory, target_id: i32) -> String {
     if let Some(et) = territory.exit_targets.get(&target_id) {
         if !et.region.eq_ignore_ascii_case(&territory.name) && !et.region.is_empty() {
             if et.location_name.is_empty() {
@@ -306,6 +312,59 @@ fn format_exit_dest(territory: &UnifiedTerritory, target_id: i32) -> String {
         }
     } else {
         format!("#{target_id}")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StairClickResult {
+    /// Navigate directly through a single-stair exit (`exit_up` or `exit_down`).
+    GoThrough(i32),
+    /// Walk to the tile itself without taking stairs.
+    WalkToTile(i32),
+    /// Tile has both Up and Down stairs and player is standing on it (open choice menu).
+    ChooseDual,
+}
+
+/// Resolve what left-clicking a map tile should do.
+/// - Single-stair tile (`exit_up > 0` XOR `exit_down > 0`):
+///   - Default click (or clicking while already standing on the tile) travels straight through
+///     the stairs to `exit_up` / `exit_down`.
+///   - `Shift+Click` on a remote stair tile stops *on* the tile itself.
+/// - Dual-stair tile (`exit_up > 0 && exit_down > 0`):
+///   - Clicking while standing on it requests the Up/Down choice menu.
+///   - Clicking from another tile walks to the tile.
+/// - Normal tile: walks to the tile.
+pub(crate) fn resolve_stair_click(
+    tile: &TrackedLocation,
+    current_loc_id: i32,
+    shift_held: bool,
+) -> StairClickResult {
+    let has_up = tile.exit_up > 0;
+    let has_down = tile.exit_down > 0;
+    let on_tile = tile.location_id == current_loc_id;
+    match (has_up, has_down) {
+        (true, false) => {
+            if !shift_held || on_tile {
+                StairClickResult::GoThrough(tile.exit_up)
+            } else {
+                StairClickResult::WalkToTile(tile.location_id)
+            }
+        }
+        (false, true) => {
+            if !shift_held || on_tile {
+                StairClickResult::GoThrough(tile.exit_down)
+            } else {
+                StairClickResult::WalkToTile(tile.location_id)
+            }
+        }
+        (true, true) => {
+            if on_tile {
+                StairClickResult::ChooseDual
+            } else {
+                StairClickResult::WalkToTile(tile.location_id)
+            }
+        }
+        (false, false) => StairClickResult::WalkToTile(tile.location_id),
     }
 }
 
@@ -1289,7 +1348,7 @@ pub fn draw_territory_map(
 
     // Hover tooltip & click-to-travel
     if interactive {
-        if let Some(r) = resp {
+        if let Some(ref r) = resp {
             if let Some(idx) = hovered_idx {
                 let t = visible_tiles[idx];
                 if !r.dragged() {
@@ -1390,12 +1449,143 @@ pub fn draw_territory_map(
                         }
                     }
                 }
-                tip.push_str("\nClick to travel  |  Scroll to zoom  |  Drag to pan");
+                let has_up = t.exit_up > 0;
+                let has_down = t.exit_down > 0;
+                let on_tile = t.location_id == current_loc_id;
+                if has_up && !has_down {
+                    let dest = format_exit_dest(territory, t.exit_up);
+                    if on_tile {
+                        tip.push_str(&format!("\nClick to go Up -> {dest}"));
+                    } else {
+                        tip.push_str(&format!(
+                            "\nClick to go Up -> {dest}  |  Shift+Click to stop on tile"
+                        ));
+                    }
+                } else if has_down && !has_up {
+                    let dest = format_exit_dest(territory, t.exit_down);
+                    if on_tile {
+                        tip.push_str(&format!("\nClick to go Down -> {dest}"));
+                    } else {
+                        tip.push_str(&format!(
+                            "\nClick to go Down -> {dest}  |  Shift+Click to stop on tile"
+                        ));
+                    }
+                } else if has_up && has_down {
+                    if on_tile {
+                        tip.push_str("\nClick or Right-click to choose Up / Down");
+                    } else {
+                        tip.push_str("\nClick to walk here  |  Right-click to go Up / Down");
+                    }
+                } else {
+                    tip.push_str("\nClick to travel  |  Scroll to zoom  |  Drag to pan");
+                }
                 r.clone().on_hover_text(tip);
 
                 if r.clicked() && !ctrl_clicked {
-                    return Some((t.location_id, t.location_name.clone()));
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    match resolve_stair_click(t, current_loc_id, shift) {
+                        StairClickResult::GoThrough(dest_id) => {
+                            return Some((dest_id, format_exit_dest(territory, dest_id)));
+                        }
+                        StairClickResult::WalkToTile(tid) => {
+                            return Some((tid, t.location_name.clone()));
+                        }
+                        StairClickResult::ChooseDual => {
+                            // Store dual-stair popup target on this map's temp data
+                            let popup_id = map_id.with("stair_menu");
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(popup_id, (t.location_id, t.exit_up, t.exit_down, r.interact_pointer_pos().unwrap_or(rect.center())));
+                            });
+                        }
+                    }
                 }
+                if r.secondary_clicked() && (has_up || has_down) {
+                    let popup_id = map_id.with("stair_menu");
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(popup_id, (t.location_id, t.exit_up, t.exit_down, r.interact_pointer_pos().unwrap_or(rect.center())));
+                    });
+                }
+            }
+        }
+
+        // Inline stair choice popup (for dual-stair tiles or right-clicked stair tiles)
+        let popup_id = map_id.with("stair_menu");
+        if let Some((tile_id, exit_up, exit_down, anchor)) =
+            ui.ctx().data(|d| d.get_temp::<(i32, i32, i32, Pos2)>(popup_id))
+        {
+            let mut chosen: Option<(i32, String)> = None;
+            let mut close_menu = false;
+            let area_resp = egui::Area::new(popup_id.with("area"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(anchor + Vec2::new(4.0, 4.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(SURFACE_HI)
+                        .stroke(Stroke::new(1.0_f32, BORDER_HI))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_min_width(140.0);
+                            if exit_up > 0 {
+                                let dest = format_exit_dest(territory, exit_up);
+                                if ui
+                                    .button(
+                                        RichText::new(format!("{} Go Up -> {}", icons::ARROW_UP, dest))
+                                            .size(11.5)
+                                            .color(GREEN),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen = Some((exit_up, dest));
+                                    close_menu = true;
+                                }
+                            }
+                            if exit_down > 0 {
+                                let dest = format_exit_dest(territory, exit_down);
+                                if ui
+                                    .button(
+                                        RichText::new(format!("{} Go Down -> {}", icons::ARROW_DOWN, dest))
+                                            .size(11.5)
+                                            .color(GREEN),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen = Some((exit_down, dest));
+                                    close_menu = true;
+                                }
+                            }
+                            if tile_id != current_loc_id {
+                                if ui
+                                    .button(
+                                        RichText::new(format!("Walk to tile #{tile_id}"))
+                                            .size(11.5)
+                                            .color(TEXT_DIM),
+                                    )
+                                    .clicked()
+                                {
+                                    let tname = visible_tiles
+                                        .iter()
+                                        .find(|t| t.location_id == tile_id)
+                                        .map(|t| t.location_name.clone())
+                                        .unwrap_or_else(|| format!("#{tile_id}"));
+                                    chosen = Some((tile_id, tname));
+                                    close_menu = true;
+                                }
+                            }
+                        });
+                });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                || (ui.input(|i| i.pointer.any_pressed())
+                    && !area_resp.response.contains_pointer()
+                    && resp.as_ref().map(|r| !r.clicked() && !r.secondary_clicked()).unwrap_or(true))
+            {
+                close_menu = true;
+            }
+            if close_menu {
+                ui.ctx().data_mut(|d| d.remove::<(i32, i32, i32, Pos2)>(popup_id));
+            }
+            if chosen.is_some() {
+                return chosen;
             }
         }
     }
@@ -1474,5 +1664,43 @@ mod tests {
         assert!(tile_sz < 24.0 - 4.0);
         assert!(wall_w >= 1.1 && wall_w <= 2.2);
         assert!(bridge_w < tile_sz);
+    }
+
+    #[test]
+    fn stair_click_resolution() {
+        let up_only = TrackedLocation {
+            location_id: 10,
+            exit_up: 20,
+            ..Default::default()
+        };
+        let down_only = TrackedLocation {
+            location_id: 11,
+            exit_down: 30,
+            ..Default::default()
+        };
+        let both = TrackedLocation {
+            location_id: 12,
+            exit_up: 20,
+            exit_down: 30,
+            ..Default::default()
+        };
+        let plain = TrackedLocation {
+            location_id: 13,
+            ..Default::default()
+        };
+
+        assert_eq!(TileMarker::classify(&both, false), Some(TileMarker::StairsBoth));
+        // Remote single-stair click goes straight through; Shift+Click stops on tile
+        assert_eq!(resolve_stair_click(&up_only, 99, false), StairClickResult::GoThrough(20));
+        assert_eq!(resolve_stair_click(&up_only, 99, true), StairClickResult::WalkToTile(10));
+        assert_eq!(resolve_stair_click(&down_only, 99, false), StairClickResult::GoThrough(30));
+        assert_eq!(resolve_stair_click(&down_only, 99, true), StairClickResult::WalkToTile(11));
+        // Standing on single-stair tile always goes through
+        assert_eq!(resolve_stair_click(&up_only, 10, true), StairClickResult::GoThrough(20));
+        // Dual-stair tile walks when remote, opens menu when standing on it
+        assert_eq!(resolve_stair_click(&both, 99, false), StairClickResult::WalkToTile(12));
+        assert_eq!(resolve_stair_click(&both, 12, false), StairClickResult::ChooseDual);
+        // Plain tile always walks to tile
+        assert_eq!(resolve_stair_click(&plain, 99, false), StairClickResult::WalkToTile(13));
     }
 }

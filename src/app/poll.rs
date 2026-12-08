@@ -2,7 +2,7 @@
 //! web jobs. Logic moved verbatim from the original main.rs; only status messages
 //! now go through `notify()` so they surface in the status bar.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -48,7 +48,7 @@ fn loot_matches_bag_name(loot: &PendingChatLoot, bag_name: &str) -> bool {
 
 /// Normalize a `TargetInfo::label` (strip aggro/flags, trailing `[level]` tags,
 /// and trailing `(...)` modifier tags like `(Magic Adept)`) for exact mob matching.
-fn normalize_target_mob_name(label: &str) -> String {
+pub(crate) fn normalize_target_mob_name(label: &str) -> String {
     let stripped = crate::world_db::strip_mob_flags(label);
     let mut s = stripped.trim();
     loop {
@@ -73,35 +73,83 @@ fn normalize_target_mob_name(label: &str) -> String {
     s.to_string()
 }
 
-/// Find the target index of a mob in the current room that matches an active, tracked mission quest.
-/// Prefers `selected_target` if it already matches; returns `None` when no tracked mission mob is present.
-fn find_tracked_mission_mob_idx(
-    targets: &[TargetInfo],
-    quests: &[QuestInfo],
-    selected_target: usize,
-) -> Option<usize> {
-    let tracked_mobs: Vec<String> = quests
+/// Canonical lowercase key for matching mobs across `TargetInfo::label`,
+/// `TerritoryMobEntry::mob_name`, and `extract_mission_mob(...)`.
+pub(crate) fn canonical_mob_key(name: &str) -> String {
+    normalize_target_mob_name(name).to_lowercase()
+}
+
+/// Resolve the display name of the player's current territory (region, falling back to location name).
+pub(crate) fn current_territory_name(loc: &LocationInfo) -> String {
+    let r = loc.region.trim();
+    if !r.is_empty() {
+        r.to_string()
+    } else {
+        loc.location_name.trim().to_string()
+    }
+}
+
+/// Canonical mob keys for all active, tracked `InProgress` mission/kill/drop-hunt quests.
+pub(crate) fn tracked_quest_mob_keys(quests: &[QuestInfo]) -> HashSet<String> {
+    quests
         .iter()
         .filter(|q| q.tracked && q.status == QuestStatus::InProgress)
         .filter_map(|q| {
             super::tabs::quests::extract_mission_mob(&q.name, &q.target_name, q.quest_type)
         })
-        .collect();
-    if tracked_mobs.is_empty() {
+        .map(|m| canonical_mob_key(&m))
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+/// Whether a mob (`mob_key`) in `territory_key` should be auto-attacked.
+/// Manual per-territory overrides take precedence; otherwise active tracked quest mobs default to `true`.
+pub(crate) fn is_mob_auto_attack_enabled(
+    mob_key: &str,
+    territory_key: &str,
+    quest_mobs: &HashSet<String>,
+    overrides: &HashMap<String, HashMap<String, bool>>,
+) -> bool {
+    if let Some(&forced) = overrides.get(territory_key).and_then(|m| m.get(mob_key)) {
+        return forced;
+    }
+    quest_mobs.contains(mob_key)
+}
+
+/// Find the target index of a mob in the current room that is enabled for auto-attack.
+/// Prefers `selected_target` if it already matches; returns `None` when no enabled mob is present.
+fn find_auto_attack_mob_idx(
+    targets: &[TargetInfo],
+    quests: &[QuestInfo],
+    selected_target: usize,
+    territory_name: &str,
+    overrides: &HashMap<String, HashMap<String, bool>>,
+) -> Option<usize> {
+    let quest_mobs = tracked_quest_mob_keys(quests);
+    let territory_key = territory_name.trim().to_lowercase();
+    let has_any_enabled = !quest_mobs.is_empty()
+        || overrides
+            .get(&territory_key)
+            .map(|m| m.values().any(|&v| v))
+            .unwrap_or(false);
+    if !has_any_enabled {
         return None;
     }
-    let matches_tracked = |t: &TargetInfo| -> bool {
+    let matches_enabled = |t: &TargetInfo| -> bool {
         if !t.is_mob {
             return false;
         }
-        let norm = normalize_target_mob_name(&t.label);
-        tracked_mobs.iter().any(|m| m.eq_ignore_ascii_case(&norm))
+        let mob_key = canonical_mob_key(&t.label);
+        if mob_key.is_empty() {
+            return false;
+        }
+        is_mob_auto_attack_enabled(&mob_key, &territory_key, &quest_mobs, overrides)
     };
     targets
         .get(selected_target)
-        .filter(|t| matches_tracked(t))
+        .filter(|t| matches_enabled(t))
         .map(|_| selected_target)
-        .or_else(|| targets.iter().position(matches_tracked))
+        .or_else(|| targets.iter().position(matches_enabled))
 }
 
 /// Decide whether auto-attack should fire on this tick for `entity_id`.
@@ -115,6 +163,38 @@ fn should_trigger_auto_attack(
     timer_due: bool,
 ) -> bool {
     moved || entity_id != last_entity_id || timer_due
+}
+
+/// Decide whether `Auto-Stairs` should automatically traverse a single-stair exit upon entering
+/// `loc` from `prev_loc_id`.
+///
+/// Guards:
+/// 1. Real room transition (`prev_loc_id > 0 && loc.location_id > 0 && loc.location_id != prev_loc_id`).
+/// 2. No active in-game auto-walk path (`active_path.is_empty()`).
+/// 3. Not currently busy fighting or collecting (`!busy`).
+/// 4. Exactly one vertical exit (`exit_up > 0` XOR `exit_down > 0`) so dual-stair rooms never guess.
+/// 5. Anti-recursion guard: `dest != prev_loc_id` so stepping off stairs never bounces back (`up -> down -> up`).
+fn auto_stair_destination(
+    loc: &LocationInfo,
+    prev_loc_id: i32,
+    active_path: &[i32],
+    busy: bool,
+) -> Option<i32> {
+    if prev_loc_id <= 0 || loc.location_id <= 0 || loc.location_id == prev_loc_id {
+        return None;
+    }
+    if !active_path.is_empty() || busy {
+        return None;
+    }
+    let dest = match (loc.exit_up > 0, loc.exit_down > 0) {
+        (true, false) => loc.exit_up,
+        (false, true) => loc.exit_down,
+        _ => return None,
+    };
+    if dest == prev_loc_id {
+        return None;
+    }
+    Some(dest)
 }
 
 /// Build a status-bar event (free fn so it can be assigned while other fields are borrowed).
@@ -291,12 +371,15 @@ impl TrackerApp {
 
                     let mut busy_fighting = false;
                     if self.auto_num0 && !snap.dblclick_attack_blocked {
-                        let mission_mob_idx = find_tracked_mission_mob_idx(
+                        let territory = current_territory_name(&snap.location);
+                        let attack_mob_idx = find_auto_attack_mob_idx(
                             &snap.targets,
                             &snap.quests,
                             self.selected_target,
+                            &territory,
+                            &self.auto_attack_overrides,
                         );
-                        if let Some(idx) = mission_mob_idx {
+                        if let Some(idx) = attack_mob_idx {
                             busy_fighting = true;
                             if r.stop_moving() {
                                 if let Some(dest) = active_dest {
@@ -330,6 +413,25 @@ impl TrackerApp {
                                 self.last_resume_attempt = Instant::now();
                                 self.resume_move_dest = None;
                                 r.move_to_location(dest);
+                            }
+                        } else if self.auto_stairs && moved {
+                            if let Some(dest) = auto_stair_destination(
+                                &snap.location,
+                                self.last_loc_id,
+                                &snap.active_path,
+                                false,
+                            ) {
+                                if r.move_to_location(dest) {
+                                    let dir_lbl = if dest == snap.location.exit_up {
+                                        "Up"
+                                    } else {
+                                        "Down"
+                                    };
+                                    self.event = ev(
+                                        EventKind::Travel,
+                                        format!("Auto-Stairs: {dir_lbl} -> #{dest}"),
+                                    );
+                                }
                             }
                         }
                     }
@@ -1238,7 +1340,7 @@ mod branch_tests {
     }
 
     #[test]
-    fn auto_attack_only_targets_tracked_mission_mobs() {
+    fn auto_attack_defaults_to_tracked_quest_mobs() {
         use crate::reader::QuestType;
 
         let targets = vec![
@@ -1275,11 +1377,18 @@ mod branch_tests {
                 ..Default::default()
             },
         ];
+        let overrides = HashMap::new();
 
-        assert_eq!(find_tracked_mission_mob_idx(&targets, &quests, 0), Some(1));
+        assert_eq!(
+            find_auto_attack_mob_idx(&targets, &quests, 0, "Dark Forest", &overrides),
+            Some(1)
+        );
         // When no tracked mission mob is in the room, returns None
         let other_targets = vec![targets[0].clone(), targets[2].clone()];
-        assert_eq!(find_tracked_mission_mob_idx(&other_targets, &quests, 0), None);
+        assert_eq!(
+            find_auto_attack_mob_idx(&other_targets, &quests, 0, "Dark Forest", &overrides),
+            None
+        );
         // Trailing modifier suffix like "(Magic Adept)" must still match
         assert_eq!(
             normalize_target_mob_name("Temptress (Magic Adept)"),
@@ -1288,6 +1397,41 @@ mod branch_tests {
         assert_eq!(
             normalize_target_mob_name("Temptress (Magic Adept) [280]"),
             "Temptress"
+        );
+    }
+
+    #[test]
+    fn auto_attack_respects_manual_check_and_uncheck_overrides() {
+        use crate::reader::QuestType;
+
+        let targets = vec![
+            TargetInfo { index: 1, entity_id: -1, is_mob: true, level: 325, label: "Robber Archer [325]".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 2, entity_id: -2, is_mob: true, level: 320, label: "Robber [320]".into(), click_x: 0, click_y: 0 },
+        ];
+        let quests = vec![QuestInfo {
+            quest_id: 1,
+            name: "!Mission: Robber".into(),
+            quest_type: QuestType::Kill,
+            status: QuestStatus::InProgress,
+            tracked: true,
+            ..Default::default()
+        }];
+
+        // Manually uncheck the quest mob ("robber") and manually check "robber archer" in Dark Forest.
+        let mut overrides: HashMap<String, HashMap<String, bool>> = HashMap::new();
+        let entry = overrides.entry("dark forest".into()).or_default();
+        entry.insert("robber".into(), false);
+        entry.insert("robber archer".into(), true);
+
+        // In Dark Forest: targets Robber Archer (index 0) and skips Robber.
+        assert_eq!(
+            find_auto_attack_mob_idx(&targets, &quests, 1, "Dark Forest", &overrides),
+            Some(0)
+        );
+        // In another territory: overrides do not apply, so default quest mob Robber (index 1) is targeted.
+        assert_eq!(
+            find_auto_attack_mob_idx(&targets, &quests, 0, "Antica", &overrides),
+            Some(1)
         );
     }
 
@@ -1302,5 +1446,39 @@ mod branch_tests {
         assert!(should_trigger_auto_attack(false, -42, -42, true));
         // Tick 5: different tracked mob -43 appears, timer_due=false -> fires immediately.
         assert!(should_trigger_auto_attack(false, -43, -42, false));
+    }
+
+    #[test]
+    fn auto_stair_destination_guards() {
+        let up_room = LocationInfo {
+            location_id: 100,
+            exit_up: 200,
+            ..Default::default()
+        };
+        let down_room = LocationInfo {
+            location_id: 200,
+            exit_down: 100,
+            ..Default::default()
+        };
+        let dual_room = LocationInfo {
+            location_id: 150,
+            exit_up: 200,
+            exit_down: 100,
+            ..Default::default()
+        };
+
+        // Entering up_room from horizontal neighbor 99 -> goes Up to 200
+        assert_eq!(auto_stair_destination(&up_room, 99, &[], false), Some(200));
+        // Arriving at down_room (200) from up_room (100) -> blocked by anti-recursion guard
+        assert_eq!(auto_stair_destination(&down_room, 100, &[], false), None);
+        // Entering down_room (200) from another neighbor (201) -> goes Down to 100
+        assert_eq!(auto_stair_destination(&down_room, 201, &[], false), Some(100));
+        // Dual-stair room -> never guesses
+        assert_eq!(auto_stair_destination(&dual_room, 99, &[], false), None);
+        // Active path or busy fighting/collecting -> blocked
+        assert_eq!(auto_stair_destination(&up_room, 99, &[100, 200], false), None);
+        assert_eq!(auto_stair_destination(&up_room, 99, &[], true), None);
+        // Initial connect (prev_loc_id == 0) -> blocked
+        assert_eq!(auto_stair_destination(&up_room, 0, &[], false), None);
     }
 }

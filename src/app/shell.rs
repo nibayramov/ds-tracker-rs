@@ -93,7 +93,7 @@ impl TrackerApp {
     }
 
     fn any_automation_active(&self) -> bool {
-        self.auto_collect || self.auto_num0
+        self.auto_collect || self.auto_num0 || self.auto_stairs
     }
 
     /// Wide-mode left sidebar: brand, nav list with count badges, automation panel at bottom.
@@ -468,31 +468,8 @@ impl TrackerApp {
                         "DarkSwords blocks TargetPanel double-click attacks while AGR (W) is active.",
                     );
             } else if self.auto_num0 {
-                let tracked_mobs = self
-                    .snapshot
-                    .as_ref()
-                    .map(|s| {
-                        s.quests
-                            .iter()
-                            .filter(|q| {
-                                q.tracked
-                                    && q.status == crate::reader::QuestStatus::InProgress
-                                    && super::tabs::quests::extract_mission_mob(
-                                        &q.name,
-                                        &q.target_name,
-                                        q.quest_type,
-                                    )
-                                    .is_some()
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                let (txt, col) = if tracked_mobs > 0 {
-                    (format!("Tracked mission mobs ({tracked_mobs})"), TEAL)
-                } else {
-                    ("No tracked mission mobs".to_string(), TEXT_FAINT)
-                };
-                label_nowrap(ui, small(txt, col));
+                ui.add_space(4.0);
+                self.render_auto_attack_territory_mobs(ui, compact);
             }
         }
 
@@ -509,6 +486,361 @@ impl TrackerApp {
             )
             .on_hover_text("Num 0: Auto-Select #1 & Attack\nNum 1–9: Pick Target");
         });
+
+        ui.add_space(4.0);
+
+        // 4. Auto-Stairs
+        ui.horizontal(|ui| {
+            toggle(ui, &mut self.auto_stairs);
+            label_nowrap(
+                ui,
+                RichText::new("Auto-Stairs")
+                    .size(12.5)
+                    .color(if self.auto_stairs { TEXT } else { TEXT_DIM }),
+            )
+            .on_hover_text(
+                "Automatically go Up/Down when stepping onto a single-stair room.\nRemembers your previous room to prevent up -> down -> up loops.",
+            );
+        });
+    }
+
+    /// Scrollable checklist of mobs in the player's current territory for Auto-Attack.
+    /// Active tracked quest mobs are checked by default; manual overrides persist per territory.
+    fn render_auto_attack_territory_mobs(&mut self, ui: &mut Ui, compact: bool) {
+        let Some(snap) = self.snapshot.as_ref() else {
+            label_nowrap(ui, small("Connect to game to select mobs", TEXT_FAINT));
+            return;
+        };
+
+        self.world_cache
+            .ensure_fresh(&self.world_db, &self.bestiary_db, &self.price_db);
+
+        let territory_name = super::poll::current_territory_name(&snap.location);
+        let territory_key = territory_name.to_lowercase();
+        let quest_mobs = super::poll::tracked_quest_mob_keys(&snap.quests);
+
+        struct MobRow {
+            mob_key: String,
+            display_name: String,
+            min_level: i32,
+            max_level: i32,
+            is_quest: bool,
+            checked: bool,
+        }
+
+        let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut rows: Vec<MobRow> = Vec::new();
+
+        if let Some(terr) = self.world_cache.get_territory(&territory_name) {
+            for m in &terr.mobs {
+                let mk = super::poll::canonical_mob_key(&m.mob_name);
+                if mk.is_empty() {
+                    continue;
+                }
+                if let Some(&idx) = by_key.get(&mk) {
+                    let existing = &mut rows[idx];
+                    if m.min_level > 0
+                        && (existing.min_level == 0 || m.min_level < existing.min_level)
+                    {
+                        existing.min_level = m.min_level;
+                    }
+                    if m.max_level > existing.max_level {
+                        existing.max_level = m.max_level;
+                    }
+                } else {
+                    let is_quest = quest_mobs.contains(&mk);
+                    let checked = super::poll::is_mob_auto_attack_enabled(
+                        &mk,
+                        &territory_key,
+                        &quest_mobs,
+                        &self.auto_attack_overrides,
+                    );
+                    by_key.insert(mk.clone(), rows.len());
+                    rows.push(MobRow {
+                        mob_key: mk,
+                        display_name: super::poll::normalize_target_mob_name(&m.mob_name),
+                        min_level: m.min_level,
+                        max_level: m.max_level,
+                        is_quest,
+                        checked,
+                    });
+                }
+            }
+        }
+
+        // Also include any live mob currently in the room if not yet indexed in world_cache.
+        for t in &snap.targets {
+            if !t.is_mob || t.label.starts_with("pers ") || t.label.starts_with("Target #") {
+                continue;
+            }
+            let display = super::poll::normalize_target_mob_name(&t.label);
+            let mk = display.to_lowercase();
+            if mk.is_empty() {
+                continue;
+            }
+            if let Some(&idx) = by_key.get(&mk) {
+                if t.level > 0 {
+                    let existing = &mut rows[idx];
+                    if existing.min_level == 0 || t.level < existing.min_level {
+                        existing.min_level = t.level;
+                    }
+                    if t.level > existing.max_level {
+                        existing.max_level = t.level;
+                    }
+                }
+            } else {
+                let is_quest = quest_mobs.contains(&mk);
+                let checked = super::poll::is_mob_auto_attack_enabled(
+                    &mk,
+                    &territory_key,
+                    &quest_mobs,
+                    &self.auto_attack_overrides,
+                );
+                by_key.insert(mk.clone(), rows.len());
+                rows.push(MobRow {
+                    mob_key: mk,
+                    display_name: display,
+                    min_level: t.level.max(0),
+                    max_level: t.level.max(0),
+                    is_quest,
+                    checked,
+                });
+            }
+        }
+
+        // Stable sort: quest mobs first, then by (min_level, name) so clicking never jumps rows.
+        rows.sort_by(|a, b| {
+            b.is_quest
+                .cmp(&a.is_quest)
+                .then_with(|| (a.min_level == 0).cmp(&(b.min_level == 0)))
+                .then_with(|| a.min_level.cmp(&b.min_level))
+                .then_with(|| {
+                    a.display_name
+                        .to_lowercase()
+                        .cmp(&b.display_name.to_lowercase())
+                })
+        });
+
+        let selected_count = rows.iter().filter(|r| r.checked).count();
+        let total_count = rows.len();
+        let has_overrides = self
+            .auto_attack_overrides
+            .get(&territory_key)
+            .map(|m| !m.is_empty())
+            .unwrap_or(false);
+        let territory_label = if territory_name.is_empty() {
+            "Current room".to_string()
+        } else {
+            territory_name.clone()
+        };
+
+        // Header: territory name + selected/total count
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let count_txt = format!("{selected_count}/{total_count}");
+            let count_col = if selected_count > 0 { TEAL } else { TEXT_FAINT };
+            let name_w = (ui.available_width() - 36.0).max(60.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(name_w, 16.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    label_trunc(
+                        ui,
+                        RichText::new(format!("{} {}", icons::MAP_PIN, territory_label))
+                            .size(10.5)
+                            .strong()
+                            .color(TEXT_DIM),
+                    )
+                    .on_hover_text(format!("Current territory: {territory_label}"));
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                label_nowrap(ui, mono(count_txt, count_col).size(10.0));
+            });
+        });
+
+        if rows.is_empty() {
+            label_trunc(ui, small(format!("No mobs in {territory_label}"), TEXT_FAINT));
+            return;
+        }
+
+        // Quick actions: All / None / Reset
+        let mut action_all = false;
+        let mut action_none = false;
+        let mut action_reset = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let mini_btn = |ui: &mut Ui, label: &str, col: Color32, tip: &str| -> bool {
+                ui.add(
+                    egui::Label::new(RichText::new(label).size(10.0).color(col))
+                        .selectable(false)
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tip)
+                .clicked()
+            };
+            if selected_count < total_count
+                && mini_btn(ui, "All", TEXT_DIM, "Check all mobs in this territory")
+            {
+                action_all = true;
+            }
+            if selected_count > 0
+                && mini_btn(ui, "None", TEXT_DIM, "Uncheck all mobs in this territory")
+            {
+                action_none = true;
+            }
+            if has_overrides
+                && mini_btn(
+                    ui,
+                    "Reset",
+                    TEAL,
+                    "Reset this territory to quest mobs only (default)",
+                )
+            {
+                action_reset = true;
+            }
+        });
+
+        ui.add_space(2.0);
+
+        let mut toggled: Option<(String, bool, bool)> = None;
+        let max_h = if compact { 110.0 } else { 145.0 };
+        egui::ScrollArea::vertical()
+            .id_salt("auto_attack_territory_mobs")
+            .max_height(max_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for row in &rows {
+                    let row_w = ui.available_width().max(80.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(row_w, 20.0), Sense::click());
+                    let hovered = resp.hovered();
+                    let p = ui.painter();
+
+                    if hovered {
+                        p.rect_filled(rect, CornerRadius::same(4), SURFACE_HI);
+                    }
+
+                    // 13x13 themed checkbox with Phosphor icons::CHECK
+                    let box_rect = Rect::from_center_size(
+                        egui::pos2(rect.left() + 8.5, rect.center().y),
+                        Vec2::splat(13.0),
+                    );
+                    if row.checked {
+                        let fill = if row.is_quest { TEAL } else { GOLD };
+                        p.rect_filled(box_rect, CornerRadius::same(3), tint(fill, 0.24));
+                        p.rect_stroke(
+                            box_rect,
+                            CornerRadius::same(3),
+                            Stroke::new(1.0_f32, fill),
+                            StrokeKind::Inside,
+                        );
+                        p.text(
+                            box_rect.center(),
+                            Align2::CENTER_CENTER,
+                            icons::CHECK,
+                            FontId::proportional(10.0),
+                            fill,
+                        );
+                    } else {
+                        p.rect_filled(box_rect, CornerRadius::same(3), SURFACE_HI);
+                        p.rect_stroke(
+                            box_rect,
+                            CornerRadius::same(3),
+                            Stroke::new(1.0_f32, if hovered { BORDER_HI } else { BORDER }),
+                            StrokeKind::Inside,
+                        );
+                    }
+
+                    // Right-side indicators: level + quest scroll icon
+                    let mut right_x = rect.right() - 4.0;
+                    if row.min_level > 0 {
+                        let lvl_str = format!("{}", row.min_level);
+                        let lvl_galley = p.layout_no_wrap(
+                            lvl_str,
+                            FontId::monospace(9.5),
+                            TEXT_FAINT,
+                        );
+                        let w = lvl_galley.size().x;
+                        p.galley(
+                            egui::pos2(right_x - w, rect.center().y - lvl_galley.size().y * 0.5),
+                            lvl_galley,
+                            TEXT_FAINT,
+                        );
+                        right_x -= w + 4.0;
+                    }
+                    if row.is_quest {
+                        p.text(
+                            egui::pos2(right_x - 5.0, rect.center().y),
+                            Align2::CENTER_CENTER,
+                            icons::SCROLL,
+                            FontId::proportional(10.5),
+                            TEAL,
+                        );
+                        right_x -= 14.0;
+                    }
+
+                    // Truncated mob name
+                    let name_left = box_rect.right() + 6.0;
+                    let name_w = (right_x - name_left).max(20.0);
+                    let name_col = if row.checked { TEXT } else { TEXT_DIM };
+                    let name_rect = Rect::from_min_max(
+                        egui::pos2(name_left, rect.top()),
+                        egui::pos2(name_left + name_w, rect.bottom()),
+                    );
+                    let mut child_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(name_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    child_ui.add(
+                        egui::Label::new(RichText::new(&row.display_name).size(11.0).color(name_col))
+                            .truncate()
+                            .selectable(false),
+                    );
+
+                    let lvl_tip = if row.min_level > 0 && row.max_level > row.min_level {
+                        format!(" (Lv. {}-{})", row.min_level, row.max_level)
+                    } else if row.min_level > 0 {
+                        format!(" (Lv. {})", row.min_level)
+                    } else {
+                        String::new()
+                    };
+                    let quest_tip = if row.is_quest {
+                        "\nActive tracked quest mob (checked by default)"
+                    } else {
+                        ""
+                    };
+                    let tip = format!(
+                        "{}{lvl_tip}{quest_tip}\nClick to {} auto-attack",
+                        row.display_name,
+                        if row.checked { "disable" } else { "enable" }
+                    );
+                    if resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        toggled = Some((row.mob_key.clone(), !row.checked, row.is_quest));
+                    }
+                }
+            });
+
+        if action_reset {
+            self.clear_auto_attack_overrides_for_territory(&territory_key);
+        } else if action_all {
+            for row in &rows {
+                self.set_auto_attack_override(&territory_key, &row.mob_key, true, row.is_quest);
+            }
+        } else if action_none {
+            for row in &rows {
+                self.set_auto_attack_override(&territory_key, &row.mob_key, false, row.is_quest);
+            }
+        } else if let Some((mk, desired, is_quest)) = toggled {
+            self.set_auto_attack_override(&territory_key, &mk, desired, is_quest);
+        }
     }
 
     /// Bottom status bar: connection, active automation pills, and latest event.

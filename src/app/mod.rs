@@ -49,6 +49,10 @@ pub struct TrackerApp {
     last_num0: Instant,
     num0_count: u64,
     last_auto_attack_entity_id: i32,
+    /// Per-territory manual auto-attack overrides: `territory_lower -> (canonical_mob_key -> enabled)`.
+    /// Absent entries fall back to `true` for active tracked quest mobs and `false` otherwise.
+    auto_attack_overrides: HashMap<String, HashMap<String, bool>>,
+    auto_stairs: bool,
     resume_move_dest: Option<i32>,
     last_resume_attempt: Instant,
     numpad_enabled: bool,
@@ -165,6 +169,10 @@ impl TrackerApp {
             TrackerDb::open_default()
         };
         let gear_prefs = tabs::gear::GearRecPrefs::load(&db);
+        let auto_attack_overrides = db
+            .get_setting(AUTO_ATTACK_OVERRIDES_KEY)
+            .map(|s| decode_auto_attack_overrides(&s))
+            .unwrap_or_default();
         let price_db = PriceDb::load(db.clone());
         let world_db = WorldDb::load(db.clone());
         let bestiary_db = BestiaryDb::load(db.clone());
@@ -192,6 +200,8 @@ impl TrackerApp {
             last_num0: Instant::now() - Duration::from_secs(10),
             num0_count: 0,
             last_auto_attack_entity_id: 0,
+            auto_attack_overrides,
+            auto_stairs: false,
             resume_move_dest: None,
             last_resume_attempt: Instant::now() - Duration::from_secs(10),
             numpad_enabled: true,
@@ -319,6 +329,8 @@ impl TrackerApp {
             Key::Num7,
         ];
         let mut move_dirs: Vec<MoveDirection> = Vec::new();
+        let mut stair_up = false;
+        let mut stair_down = false;
         let mut send_enter = false;
         let mut send_collect = false;
         let wants_kb = ctx.wants_keyboard_input();
@@ -337,13 +349,17 @@ impl TrackerApp {
                     (Key::ArrowDown, MoveDirection::Back),
                     (Key::ArrowLeft, MoveDirection::Left),
                     (Key::ArrowRight, MoveDirection::Right),
-                    (Key::PageUp, MoveDirection::Up),
-                    (Key::PageDown, MoveDirection::Down),
                 ];
                 for (k, dir) in arrows {
                     if i.key_pressed(k) {
                         move_dirs.push(dir);
                     }
+                }
+                if i.key_pressed(Key::PageUp) || i.key_pressed(Key::U) {
+                    stair_up = true;
+                }
+                if i.key_pressed(Key::PageDown) || i.key_pressed(Key::D) {
+                    stair_down = true;
                 }
                 if i.key_pressed(Key::Enter) {
                     send_enter = true;
@@ -353,10 +369,26 @@ impl TrackerApp {
                 }
             }
         });
-        if !move_dirs.is_empty() || send_enter || send_collect {
+        if !move_dirs.is_empty() || stair_up || stair_down || send_enter || send_collect {
             if let Some(reader) = &self.reader {
                 for dir in move_dirs {
                     reader.signal_move(dir);
+                }
+                if stair_up {
+                    let exit_up = self.snapshot.as_ref().map(|s| s.location.exit_up).unwrap_or(0);
+                    if exit_up > 0 {
+                        reader.move_to_location(exit_up);
+                    } else {
+                        reader.signal_move(MoveDirection::Up);
+                    }
+                }
+                if stair_down {
+                    let exit_down = self.snapshot.as_ref().map(|s| s.location.exit_down).unwrap_or(0);
+                    if exit_down > 0 {
+                        reader.move_to_location(exit_down);
+                    } else {
+                        reader.signal_move(MoveDirection::Down);
+                    }
                 }
                 if send_enter {
                     reader.signal_enter();
@@ -497,5 +529,112 @@ impl eframe::App for TrackerApp {
             });
 
         self.process_actions(ctx);
+    }
+}
+
+const AUTO_ATTACK_OVERRIDES_KEY: &str = "auto_attack_overrides";
+
+fn encode_auto_attack_overrides(overrides: &HashMap<String, HashMap<String, bool>>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for (territory, mobs) in overrides {
+        if territory.is_empty() {
+            continue;
+        }
+        for (mob_key, &enabled) in mobs {
+            if mob_key.is_empty() {
+                continue;
+            }
+            lines.push(format!(
+                "{}\t{}\t{}",
+                territory.replace(['\t', '\n', '\r'], " "),
+                mob_key.replace(['\t', '\n', '\r'], " "),
+                if enabled { "1" } else { "0" }
+            ));
+        }
+    }
+    lines.sort();
+    lines.join("\n")
+}
+
+fn decode_auto_attack_overrides(raw: &str) -> HashMap<String, HashMap<String, bool>> {
+    let mut out: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    for line in raw.lines() {
+        let mut parts = line.split('\t');
+        let Some(territory) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(mob_key) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(flag) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let enabled = match flag {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => continue,
+        };
+        out.entry(territory.to_lowercase())
+            .or_default()
+            .insert(mob_key.to_lowercase(), enabled);
+    }
+    out
+}
+
+impl TrackerApp {
+    pub(crate) fn save_auto_attack_overrides(&self) {
+        let encoded = encode_auto_attack_overrides(&self.auto_attack_overrides);
+        self.db.set_setting(AUTO_ATTACK_OVERRIDES_KEY, &encoded);
+    }
+
+    pub(crate) fn set_auto_attack_override(
+        &mut self,
+        territory_key: &str,
+        mob_key: &str,
+        desired: bool,
+        default_enabled: bool,
+    ) {
+        if territory_key.is_empty() || mob_key.is_empty() {
+            return;
+        }
+        if desired == default_enabled {
+            if let Some(mobs) = self.auto_attack_overrides.get_mut(territory_key) {
+                mobs.remove(mob_key);
+                if mobs.is_empty() {
+                    self.auto_attack_overrides.remove(territory_key);
+                }
+            }
+        } else {
+            self.auto_attack_overrides
+                .entry(territory_key.to_string())
+                .or_default()
+                .insert(mob_key.to_string(), desired);
+        }
+        self.save_auto_attack_overrides();
+    }
+
+    pub(crate) fn clear_auto_attack_overrides_for_territory(&mut self, territory_key: &str) {
+        if self.auto_attack_overrides.remove(territory_key).is_some() {
+            self.save_auto_attack_overrides();
+        }
+    }
+}
+
+#[cfg(test)]
+mod auto_attack_override_tests {
+    use super::*;
+
+    #[test]
+    fn auto_attack_override_serialization_roundtrip() {
+        let mut map: HashMap<String, HashMap<String, bool>> = HashMap::new();
+        let df = map.entry("dark forest".into()).or_default();
+        df.insert("robber".into(), false);
+        df.insert("robber archer".into(), true);
+        let ant = map.entry("antica".into()).or_default();
+        ant.insert("heras crab".into(), true);
+
+        let encoded = encode_auto_attack_overrides(&map);
+        let decoded = decode_auto_attack_overrides(&encoded);
+        assert_eq!(decoded, map);
     }
 }
