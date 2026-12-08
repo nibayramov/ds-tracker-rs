@@ -7,7 +7,7 @@ mod poll;
 pub mod session;
 mod shell;
 pub mod state;
-mod tabs;
+pub(crate) mod tabs;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};

@@ -4,7 +4,7 @@
 //!   cross-highlighting, and click-to-filter slots).
 //! - Compact mode (`avail < 740px`): Clean Equipped | Inventory switcher for narrow overlays.
 
-mod build;
+pub(crate) mod build;
 mod cache;
 mod card;
 mod inventory;

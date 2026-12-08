@@ -84,6 +84,10 @@ pub(crate) fn classify_weapon_kind(base_name: &str) -> WeaponKind {
 /// from permanent stats (`base + guild + eq`, immune to temporary magic buffs),
 /// learned skills & guilds, and equipped gear.
 pub(crate) fn detect_build(snap: &GameSnapshot) -> BuildContext {
+    snap.build_cache.get_or_init(|| detect_build_uncached(snap)).clone()
+}
+
+fn detect_build_uncached(snap: &GameSnapshot) -> BuildContext {
     // Permanent stat investment (exclude temporary `magic` buffs like Tiger Strength / Feline Grace)
     let perm = |r: &crate::reader::StatRow| -> i32 {
         let p = r.base + r.guild + r.eq;
