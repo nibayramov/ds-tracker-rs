@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS bestiary_drops (
     PRIMARY KEY (variant_key, item_id, item_name),
     FOREIGN KEY (variant_key) REFERENCES bestiary_mobs(variant_key) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_bestiary_drops_item_id ON bestiary_drops(item_id);
+CREATE INDEX IF NOT EXISTS idx_bestiary_drops_lname ON bestiary_drops(LOWER(item_name));
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -277,12 +279,9 @@ impl TrackerDb {
 
     pub fn get_setting(&self, key: &str) -> Option<String> {
         self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                params![key],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
+            conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")
+                .and_then(|mut st| st.query_row(params![key], |row| row.get::<_, String>(0)))
+                .optional()
             .ok()
             .flatten()
         })
@@ -290,11 +289,12 @@ impl TrackerDb {
 
     pub fn set_setting(&self, key: &str, value: &str) {
         self.with_conn(|conn| {
-            let _ = conn.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            );
+            let _ = conn
+                .prepare_cached(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .and_then(|mut st| st.execute(params![key, value]));
         });
     }
 
