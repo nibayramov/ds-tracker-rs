@@ -526,7 +526,14 @@ impl TrackerApp {
                                 self.world_db.ingest_map_tiles(&tiles);
                             }
                         }
-                        if let Some(shop) = r.read_shop() {
+                        if let Some(shop) = r
+                            .read_shop()
+                            .filter(|sh| {
+                                !(self.current_shop.as_ref() == Some(sh)
+                                    && self.last_shop_ingest.elapsed() < Duration::from_secs(45))
+                            })
+                        {
+                            self.last_shop_ingest = Instant::now();
                             let loc_label = if snap.location.location_name.is_empty() {
                                 snap.location.region.clone()
                             } else if snap.location.region.is_empty() {

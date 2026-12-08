@@ -296,7 +296,7 @@ pub struct ShopItem {
     pub side: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShopSnapshot {
     pub shop_id: String,
     pub shop_name: String,
