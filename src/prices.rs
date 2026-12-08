@@ -367,6 +367,7 @@ impl PriceDb {
         changed
     }
 
+    #[cfg(test)]
     pub fn clear_buys_for_item(&mut self, item_id: i32) {
         self.clear_buys_for_item_deferred(item_id);
         self.rebuild_market_index();

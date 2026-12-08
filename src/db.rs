@@ -303,6 +303,7 @@ impl TrackerDb {
         })
     }
 
+    #[cfg(test)]
     pub fn put_item_icon(&self, item_id: i32, bytes: &[u8]) {
         if item_id <= 0 || bytes.is_empty() {
             return;
