@@ -271,8 +271,6 @@ pub struct TargetInfo {
     pub is_mob: bool,
     pub level: i32,
     pub label: String,
-    pub click_x: i32,
-    pub click_y: i32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -444,14 +442,10 @@ pub fn aggregate_bag_items(inv: &[InventoryItem]) -> Vec<BagItem> {
 
 #[derive(Clone, Debug, Default)]
 pub struct ActiveAffect {
-    pub affect_id: i32,
     pub name: String,
-    pub description: String,
     pub value: Option<String>,
-    pub time_str: Option<String>,
     pub remaining_secs: i32,
     pub is_toggle: bool,
-    pub is_timed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -571,8 +565,6 @@ pub struct GroundItemInfo {
     pub extra_id: u32,
     pub label: String,
     pub image_key: String,
-    pub click_x: i32,
-    pub click_y: i32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -598,10 +590,8 @@ pub struct GameSnapshot {
     pub spells: Vec<SkillInfo>,
     pub gear: Vec<GearItem>,
     pub quests: Vec<QuestInfo>,
-    pub target_hwnd: u32,
     pub targets: Vec<TargetInfo>,
     pub ground_items: Vec<GroundItemInfo>,
-    pub selected_entity_id: i32,
     pub dblclick_attack_blocked: bool,
 }
 
@@ -1187,11 +1177,8 @@ impl DarkSwordsReader {
             if def.len() < 25 {
                 continue;
             }
-            let affect_id = i32::from_le_bytes([def[0], def[1], def[2], def[3]]);
             let name_ptr = u32::from_le_bytes([def[4], def[5], def[6], def[7]]);
             let is_toggle = def[9] != 0;
-            let desc_ptr = u32::from_le_bytes([def[13], def[14], def[15], def[16]]);
-            let is_timed = def[22] != 0;
 
             let name = self
                 .read_wstr(name_ptr)
@@ -1200,29 +1187,17 @@ impl DarkSwordsReader {
             if name.is_empty() {
                 continue;
             }
-            let description = self
-                .read_wstr(desc_ptr)
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
             let value = self
                 .read_wstr(self.read_u32(p + 0x10))
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let time_str = self
-                .read_wstr(self.read_u32(p + 0x14))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             let remaining_secs = self.read_i32(p + 0x18);
 
             out.push(ActiveAffect {
-                affect_id,
                 name,
-                description,
                 value,
-                time_str,
                 remaining_secs,
                 is_toggle,
-                is_timed: is_timed || remaining_secs > 0,
             });
         }
         out
@@ -2709,16 +2684,9 @@ impl DarkSwordsReader {
         let gear = self.read_gear();
 
         // Targets in current room (TMainForm + 0x5D8 -> TargetPanel)
-        let mut target_hwnd = 0u32;
         let mut targets = Vec::new();
-        let mut selected_entity_id = 0i32;
         let target_panel = self.read_u32(main_form + 0x5D8);
         if target_panel != 0 {
-            target_hwnd = self.read_u32(target_panel + 0x180);
-            let sel_ptr = self.read_u32(target_panel + 0x240);
-            if sel_ptr != 0 {
-                selected_entity_id = self.read_i32(sel_ptr + 0x34);
-            }
             let tlist = self.read_u32(target_panel + 0x228);
             if tlist != 0 {
                 let flist = self.read_u32(tlist + 4);
@@ -2727,7 +2695,6 @@ impl DarkSwordsReader {
                     let raw = self.read_mem(flist, fcount * 4);
                     for (idx, chunk) in raw.chunks_exact(4).enumerate() {
                         let p = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        let (click_x, click_y) = self.read_target_hit_center(p);
                         let entity_id = self.read_i32(p + 0x34);
                         let is_mob = entity_id < 0;
                         let level = self.read_i32(p + 0x80).max(0);
@@ -2752,8 +2719,6 @@ impl DarkSwordsReader {
                             is_mob,
                             level,
                             label: lbl,
-                            click_x,
-                            click_y,
                         });
                     }
                 }
@@ -2775,7 +2740,6 @@ impl DarkSwordsReader {
                         if p < 0x10000 {
                             continue;
                         }
-                        let (click_x, click_y) = self.read_target_hit_center(p);
                         let entity_id = self.read_i32(p + 0x34);
                         let amount = self.read_i32(p + 0x40);
                         let extra_id = self.read_u32(p + 0x44);
@@ -2796,8 +2760,6 @@ impl DarkSwordsReader {
                             extra_id,
                             label,
                             image_key,
-                            click_x,
-                            click_y,
                         });
                     }
                 }
@@ -2911,10 +2873,8 @@ impl DarkSwordsReader {
             spells,
             gear,
             quests,
-            target_hwnd,
             targets,
             ground_items,
-            selected_entity_id,
             dblclick_attack_blocked,
         })
     }

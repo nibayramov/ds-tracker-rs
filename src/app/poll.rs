@@ -1383,9 +1383,9 @@ mod branch_tests {
         use crate::reader::QuestType;
 
         let targets = vec![
-            TargetInfo { index: 1, entity_id: -1, is_mob: true, level: 325, label: "Robber Archer [325]".into(), click_x: 0, click_y: 0 },
-            TargetInfo { index: 2, entity_id: -2, is_mob: true, level: 320, label: "Robber [320]".into(), click_x: 0, click_y: 0 },
-            TargetInfo { index: 3, entity_id: -3, is_mob: true, level: 365, label: "Heras Crab".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 1, entity_id: -1, is_mob: true, level: 325, label: "Robber Archer [325]".into() },
+            TargetInfo { index: 2, entity_id: -2, is_mob: true, level: 320, label: "Robber [320]".into() },
+            TargetInfo { index: 3, entity_id: -3, is_mob: true, level: 365, label: "Heras Crab".into() },
         ];
         let quests = vec![
             // Tracked & InProgress: should match "Robber [320]" (index 1), NOT "Robber Archer [325]"
@@ -1444,8 +1444,8 @@ mod branch_tests {
         use crate::reader::QuestType;
 
         let targets = vec![
-            TargetInfo { index: 1, entity_id: -1, is_mob: true, level: 325, label: "Robber Archer [325]".into(), click_x: 0, click_y: 0 },
-            TargetInfo { index: 2, entity_id: -2, is_mob: true, level: 320, label: "Robber [320]".into(), click_x: 0, click_y: 0 },
+            TargetInfo { index: 1, entity_id: -1, is_mob: true, level: 325, label: "Robber Archer [325]".into() },
+            TargetInfo { index: 2, entity_id: -2, is_mob: true, level: 320, label: "Robber [320]".into() },
         ];
         let quests = vec![QuestInfo {
             quest_id: 1,

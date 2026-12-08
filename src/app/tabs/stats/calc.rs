@@ -721,23 +721,18 @@ mod tests {
             },
             affects: vec![
                 ActiveAffect {
-                    affect_id: 1146,
                     name: "Guild Reset".into(),
                     value: Some("5".into()),
-                    time_str: Some("03:57:53".into()),
                     remaining_secs: 14_273,
-                    is_timed: true,
                     ..Default::default()
                 },
                 ActiveAffect {
-                    affect_id: 49,
                     name: "Trigger: Racial".into(),
                     remaining_secs: -1,
                     is_toggle: true,
                     ..Default::default()
                 },
                 ActiveAffect {
-                    affect_id: 1141,
                     name: "Heroic Shield".into(),
                     value: Some("3768".into()),
                     remaining_secs: -1,
