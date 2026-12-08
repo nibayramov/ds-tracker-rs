@@ -483,7 +483,21 @@ impl TrackerApp {
                         self.world_db.record_location_visit(&snap.location);
                     }
                     if !snap.targets.is_empty() {
-                        self.world_db.record_mobs(&snap.location, &snap.targets);
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        snap.location.location_id.hash(&mut h);
+                        for t in &snap.targets {
+                            t.label.hash(&mut h);
+                            t.level.hash(&mut h);
+                        }
+                        let sig = h.finish();
+                        if sig != self.last_mobs_sig
+                            || self.last_mobs_at.elapsed() >= Duration::from_secs(5)
+                        {
+                            self.last_mobs_sig = sig;
+                            self.last_mobs_at = Instant::now();
+                            self.world_db.record_mobs(&snap.location, &snap.targets);
+                        }
                     }
 
                     // Read exact corpse-loot lines from DarkSwords' live chat log (TdsChatView).

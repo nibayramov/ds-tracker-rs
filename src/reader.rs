@@ -1780,7 +1780,12 @@ impl DarkSwordsReader {
             }
         }
 
-        if skip_if_unchanged && missing.is_empty() {
+        // Keys we already tried (and failed) to resolve recently must not defeat the unchanged check.
+        let unresolved_new = {
+            let tried = self.missing_attempts.borrow();
+            missing.iter().any(|k| !tried.contains_key(k))
+        };
+        if skip_if_unchanged && !unresolved_new {
             let mut prev = self.last_inv_sig.borrow_mut();
             if *prev == sig && sig != 0 {
                 return None;
@@ -1864,6 +1869,14 @@ impl DarkSwordsReader {
                 self.chat_seeded.set(true);
             }
             return out;
+        }
+
+        // Cheap unchanged check: only the tail pointer matters once seeded.
+        if self.chat_seeded.get() {
+            let tail = self.read_u32(flist + ((fcount - 1) * 4) as u32);
+            if tail != 0 && tail == self.last_chat_run_ptr.get() {
+                return out;
+            }
         }
 
         let raw = self.read_mem(flist, fcount * 4);
@@ -2163,7 +2176,7 @@ impl DarkSwordsReader {
     fn populate_missing_gear_meta(&self, missing_all: &HashSet<(i32, i32)>) {
         // Negative cache: do not re-scan the whole TItemList for keys we recently failed to resolve.
         let now = std::time::Instant::now();
-        let ttl = std::time::Duration::from_secs(15);
+        let ttl = std::time::Duration::from_secs(60);
         let missing: HashSet<(i32, i32)> = {
             let mut tried = self.missing_attempts.borrow_mut();
             tried.retain(|_, t| now.duration_since(*t) < ttl);
@@ -2281,7 +2294,7 @@ impl DarkSwordsReader {
                 return;
             };
             if bytes == entry.bytes {
-                if entry.known_ptrs.len() < 32 {
+                if entry.known_ptrs.len() < 256 {
                     entry.known_ptrs.push(mem);
                 }
                 return;
@@ -2583,7 +2596,6 @@ impl DarkSwordsReader {
             return None;
         }
 
-        let _unk_1607 = self.read_i32(main_form + 0x1607);
         let experience = self.read_i32(main_form + 0x160B);
         let hp_total = self.read_i32(main_form + 0x160F);
         let mp_total = self.read_i32(main_form + 0x1613);
@@ -2797,19 +2809,19 @@ impl DarkSwordsReader {
                             image_key,
                         });
                     }
+                    // Evict images of ground items that are gone (keys embed entity ids).
+                    ground_cache.retain(|k, _| ground_items.iter().any(|g| g.image_key == *k));
                 }
             }
+        }
+        if ground_items.is_empty() {
+            self.ground_image_cache.borrow_mut().clear();
         }
 
         // TMainForm + 0x73C -> dsButton18 (AGRAction toggle); +0x22A != 0 blocks double-click attack
         let agr_btn = self.read_u32(main_form + 0x73C);
         let dblclick_attack_blocked = agr_btn != 0
-            && self
-                .read_mem(agr_btn + 0x22A, 1)
-                .first()
-                .copied()
-                .unwrap_or(0)
-                != 0;
+            && self.read_u8(agr_btn + 0x22A) != 0;
 
         let stats_table = {
             let cached = self.stats_cache.borrow();
