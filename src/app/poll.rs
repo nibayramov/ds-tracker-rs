@@ -1205,12 +1205,16 @@ impl TrackerApp {
             self.ground_textures
                 .retain(|k, _| active.contains(k.as_str()));
         }
+        if self.ground_decode_failed.len() > 256 {
+            self.ground_decode_failed.clear();
+        }
         for g in &snap.ground_items {
             let current_ver = self
                 .ground_textures
                 .get(&g.image_key)
                 .map(|(v, _)| *v)
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(self.ground_decode_failed.get(&g.image_key).copied().unwrap_or(0));
             reader.with_cached_ground_image(&g.image_key, |ver, bytes| {
                 if ver > current_ver {
                     if let Ok(img) = image::load_from_memory(bytes) {
@@ -1224,6 +1228,8 @@ impl TrackerApp {
                             egui::TextureOptions::LINEAR,
                         );
                         self.ground_textures.insert(g.image_key.clone(), (ver, tex));
+                    } else {
+                        self.ground_decode_failed.insert(g.image_key.clone(), ver);
                     }
                 }
             });

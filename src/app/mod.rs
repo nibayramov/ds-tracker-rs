@@ -161,6 +161,7 @@ pub struct TrackerApp {
     mob_avatars: mob_avatars::MobAvatarCache,
     /// Live memory-captured `GroundPanel` item/corpse sprites (`image_key -> (version, texture)`).
     pub(crate) ground_textures: HashMap<String, (u64, egui::TextureHandle)>,
+    ground_decode_failed: HashMap<String, u64>,
 }
 
 impl TrackerApp {
@@ -311,6 +312,7 @@ impl TrackerApp {
             item_icons,
             mob_avatars,
             ground_textures: HashMap::new(),
+            ground_decode_failed: HashMap::new(),
         };
         if demo {
             demo::install(&mut app);

@@ -184,6 +184,8 @@ impl MobAvatarCache {
             self.live_versions.insert(slug, version);
             return Some(id);
         }
+        // Remember the failed version so it is not re-decoded every frame.
+        self.live_versions.insert(slug, version);
         None
     }
 
